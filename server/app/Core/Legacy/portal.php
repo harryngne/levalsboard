@@ -1296,7 +1296,7 @@ function ptNoticesOut(bool $all = false): array {
             'created_at' => iso($r['created_at']),
             'updated_at' => iso($r['updated_at']),
         ];
-    }, db()->query('SELECT * FROM pt_notices' . ($all ? '' : ' WHERE show_notice = 1') . ' ORDER BY pinned DESC, id DESC LIMIT 100')->fetchAll());
+    }, db()->query('SELECT * FROM pt_notices' . ($all ? '' : ' WHERE show_notice = 1') . ' ORDER BY top_bar DESC, pinned DESC, id DESC LIMIT 100')->fetchAll());
 }
 /** Danh sách thông báo khẩn có nút X ghim trên đỉnh màn hình cổng khách */
 function ptTopAlertsOut(): array {
@@ -1305,7 +1305,11 @@ function ptTopAlertsOut(): array {
         $style = ptCfg('pt_top_alert_style');
         if (!in_array($style, ['info', 'warning', 'danger', 'primary'], true)) $style = 'info';
         $url = trim(ptCfg('pt_top_alert_url'));
-        if ($url !== '' && !preg_match('~^(https?://|/(?!/)|#/)[^\s"\'<>]*$~i', $url)) $url = '';
+        if ($url !== '') {
+            if (str_starts_with($url, '#') && !str_starts_with($url, '#/')) $url = '#/' . ltrim($url, '#/');
+            elseif (!preg_match('~^(https?://|/|#/)~i', $url) && preg_match('~^[a-z0-9][a-z0-9.-]+\.[a-z]{2,}(/[^\s"\'<>]*)?$~i', $url)) $url = 'https://' . $url;
+            if (!preg_match('~^(https?://|/(?!/)|#/)[^\s"\'<>]*$~i', $url)) $url = '';
+        }
         $items[] = [
             'key' => 'cfg_' . substr(md5($txt . '|' . $style . '|' . $url), 0, 10),
             'text' => $txt,
@@ -1316,9 +1320,11 @@ function ptTopAlertsOut(): array {
     }
     foreach (ptNoticesOut(false) as $n) {
         if (!empty($n['top_bar'])) {
+            $plain = trim((string)preg_replace('/\s+/u', ' ', strip_tags(html_entity_decode((string)$n['body'], ENT_QUOTES | ENT_HTML5, 'UTF-8'))));
             $items[] = [
                 'key' => 'nt_' . $n['id'] . '_' . substr(md5((string)($n['updated_at'] ?: $n['title'])), 0, 8),
                 'text' => $n['title'],
+                'summary' => $plain !== '' ? mb_substr($plain, 0, 140) : '',
                 'body' => $n['body'],
                 'created_at' => $n['created_at'],
                 'style' => 'info',
