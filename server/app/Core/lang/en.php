@@ -820,4 +820,6 @@ return [
     'Địa chỉ email không hợp lệ: ' => 'Invalid email address: ',
     'Email này chưa đăng ký tài khoản trên web — hãy bật kênh "Email" để gửi trực tiếp qua hộp thư.' => 'This email is not registered on the portal — enable the "Email" channel to send directly via SMTP.',
     'Chọn gói dịch vụ cần gửi.' => 'Please select a subscription plan.',
+    'Link ảnh phải bắt đầu bằng https:// hoặc chọn logo có sẵn.' => 'Image URL must start with https:// or choose a built-in logo.',
+    'Ảnh mẫu không hợp lệ.' => 'Invalid preset logo.',
 ];

@@ -820,4 +820,6 @@ return [
     'Địa chỉ email không hợp lệ: ' => '无效的邮箱地址：',
     'Email này chưa đăng ký tài khoản trên web — hãy bật kênh "Email" để gửi trực tiếp qua hộp thư.' => '该邮箱尚未注册站内账号——请开启“Email”渠道以直接发送邮件。',
     'Chọn gói dịch vụ cần gửi.' => '请选择目标订阅套餐。',
+    'Link ảnh phải bắt đầu bằng https:// hoặc chọn logo có sẵn.' => '图片链接必须以 https:// 开头，或直接选择内置图标。',
+    'Ảnh mẫu không hợp lệ.' => '无效的内置预设图片。',
 ];

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" fill="none">
+  <defs>
+    <linearGradient id="bg_ai" x1="0" y1="0" x2="400" y2="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="52%" stop-color="#10A37F"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+    <radialGradient id="glow_ai" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(115 70) rotate(35) scale(230 180)">
+      <stop stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="sh_ai" x="110" y="60" width="180" height="188" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.24"/>
+    </filter>
+  </defs>
+  <rect width="400" height="300" fill="url(#bg_ai)"/>
+  <rect width="400" height="300" fill="url(#glow_ai)"/>
+  <circle cx="330" cy="45" r="95" fill="#ffffff" fill-opacity="0.07"/>
+  <circle cx="65" cy="265" r="110" fill="#000000" fill-opacity="0.08"/>
+  <g filter="url(#sh_ai)">
+    <rect x="136" y="86" width="128" height="128" rx="34" fill="#ffffff"/>
+    <rect x="136.75" y="86.75" width="126.5" height="126.5" rx="33.25" stroke="#ffffff" stroke-opacity="0.24" stroke-width="1.5"/>
+  </g>
+  <g stroke="#10A37F" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <circle cx="200" cy="150" r="28"/>
+      <ellipse cx="200" cy="150" rx="28" ry="12"/>
+      <ellipse cx="200" cy="150" rx="28" ry="12" transform="rotate(60 200 150)"/>
+      <ellipse cx="200" cy="150" rx="28" ry="12" transform="rotate(120 200 150)"/>
+    </g>
+</svg>

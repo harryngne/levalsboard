@@ -2095,7 +2095,7 @@ function portalAdminRoute(string $action): void {
         foreach ($fields as $f => $t) {
             $v = $in[$f] ?? null;
             if ($t[0] === 's') $v = mb_substr(trim((string)$v), 0, (int)substr($t, 1));
-            elseif ($t === 't') $v = mb_substr((string)$v, 0, 20000);
+            elseif ($t === 't') $v = mb_substr((string)$v, 0, 60000);
             elseif ($t === 'i') $v = (int)$v;
             elseif ($t === 'in') $v = (int)$v ?: null;
             elseif ($t === 'f') $v = max(0, (float)$v);
