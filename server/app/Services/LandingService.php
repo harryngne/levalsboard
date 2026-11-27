@@ -121,6 +121,12 @@ class LandingService
             'hero_layout' => 'globe',
             'hero_image' => '',
             'hero_accent' => '#6366f1',
+            'accent_secondary' => '',
+            'hero_bg_color' => '',
+            'hero_text_color' => '',
+            'page_bg_color' => '',
+            'page_text_color' => '',
+            'card_bg_color' => '',
             'show_grid' => true,
             'enable_tilt' => true,
             'announce_on' => false,
@@ -309,9 +315,9 @@ class LandingService
             $heroLayout = $def['hero_layout'];
         }
 
-        $heroAccent = trim((string)($data['hero_accent'] ?? $def['hero_accent']));
-        if ($heroAccent !== '' && !preg_match('/^#[0-9a-fA-F]{6}$/', $heroAccent)) {
-            $heroAccent = $def['hero_accent'];
+        $heroAccent = self::sanitizeHexColor($data['hero_accent'] ?? '');
+        if ($heroAccent === '') {
+            $heroAccent = (string)$def['hero_accent'];
         }
 
         // Làm sạch danh sách thẻ tính năng
@@ -346,6 +352,12 @@ class LandingService
             'hero_layout' => $heroLayout,
             'hero_image' => self::sanitizeUrl((string)($data['hero_image'] ?? '')),
             'hero_accent' => $heroAccent,
+            'accent_secondary' => self::sanitizeHexColor($data['accent_secondary'] ?? ''),
+            'hero_bg_color' => self::sanitizeHexColor($data['hero_bg_color'] ?? ''),
+            'hero_text_color' => self::sanitizeHexColor($data['hero_text_color'] ?? ''),
+            'page_bg_color' => self::sanitizeHexColor($data['page_bg_color'] ?? ''),
+            'page_text_color' => self::sanitizeHexColor($data['page_text_color'] ?? ''),
+            'card_bg_color' => self::sanitizeHexColor($data['card_bg_color'] ?? ''),
             'show_grid' => self::toBool($data['show_grid'] ?? $def['show_grid']),
             'enable_tilt' => self::toBool($data['enable_tilt'] ?? $def['enable_tilt']),
             'announce_on' => self::toBool($data['announce_on'] ?? $def['announce_on']),
@@ -625,6 +637,9 @@ class LandingService
                 'subtitle' => self::cleanText($raw['subtitle'] ?? '', 400),
                 'badge' => self::cleanText($raw['badge'] ?? '', 100),
                 'bg_style' => $bgStyle,
+                'bg_color' => self::sanitizeHexColor($raw['bg_color'] ?? ''),
+                'text_color' => self::sanitizeHexColor($raw['text_color'] ?? ''),
+                'accent_color' => self::sanitizeHexColor($raw['accent_color'] ?? ''),
                 'padding' => $padding,
                 'align' => $align,
                 'cols' => $cols,
@@ -1208,6 +1223,28 @@ class LandingService
             return $val;
         }
         return filter_var($val, FILTER_VALIDATE_BOOLEAN);
+    }
+
+    /**
+     * Làm sạch mã màu HEX `#RRGGBB` (hỗ trợ mở rộng `#RGB` -> `#RRGGBB`, không hợp lệ hoặc rỗng thì trả về `''`).
+     */
+    public static function sanitizeHexColor(mixed $val): string
+    {
+        if (!is_scalar($val)) {
+            return '';
+        }
+        $s = strtolower(trim((string)$val));
+        if ($s === '') {
+            return '';
+        }
+        if (preg_match('/^#([0-9a-f]{3})$/', $s, $m)) {
+            $c = $m[1];
+            return '#' . $c[0] . $c[0] . $c[1] . $c[1] . $c[2] . $c[2];
+        }
+        if (preg_match('/^#[0-9a-f]{6}$/', $s)) {
+            return $s;
+        }
+        return '';
     }
 
     /**

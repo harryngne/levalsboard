@@ -8,7 +8,7 @@
 *基于 Laravel 12 · FrankenPHP (Octane) · MySQL 8.0+ · Redis & Horizon · 实时 WebSocket 构建*
 
 <p align="center">
-  <a href="https://github.com/harryngne/levalsboard"><img src="https://img.shields.io/badge/版本-v2.18.0-6366f1?style=for-the-badge" alt="版本" /></a>
+  <a href="https://github.com/harryngne/levalsboard"><img src="https://img.shields.io/badge/版本-v2.18.1-6366f1?style=for-the-badge" alt="版本" /></a>
   <img src="https://img.shields.io/badge/PHP-8.4%20FrankenPHP-777bb4?style=for-the-badge&logo=php&logoColor=white" alt="PHP 8.4 FrankenPHP" />
   <img src="https://img.shields.io/badge/默认数据库-MySQL%208.0%2B-4479a1?style=for-the-badge&logo=mysql&logoColor=white" alt="MySQL 默认" />
   <img src="https://img.shields.io/badge/异步队列-Redis%20%2B%20Horizon-dc382d?style=for-the-badge&logo=redis&logoColor=white" alt="Redis Horizon" />
