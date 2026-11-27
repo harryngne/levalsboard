@@ -1,0 +1,147 @@
+<?php
+/* 2.2.0 · Cấp độ thành viên (theo tổng tiền đã nạp, kiểu hạng Shopee) + điểm danh hằng ngày.
+ *
+ * Cấp độ: tổng tiền nạp thành công (pt_topups.status = 'paid') ≥ mốc → lên cấp. Quyền lợi mỗi cấp:
+ *   bonus    % tiền thưởng thêm vào ví mỗi lần nạp (vd nạp 100k, +4% → ví nhận 104k)
+ *   discount % giảm giá khi mua / gia hạn gói (lấy mức cao hơn giữa giảm giá riêng của khách và của cấp)
+ *   rate     % lưu lượng bị tính (100 = như thường; 90 = dùng 10 GB chỉ trừ 9 GB) — nhân thêm với hệ số node
+ *   ck       hệ số thưởng điểm danh (1.5 = thưởng gấp rưỡi)
+ * Admin sửa trong Cổng khách → Cài đặt → Cấp độ & điểm danh (setting pt_tiers dạng JSON).
+ *
+ * Điểm danh: mỗi ngày (giờ Việt Nam) bấm một lần → cộng thêm dung lượng vào gói đang dùng (như thẻ quà tặng:
+ * hết khi gia hạn / đổi gói). Chuỗi 7 ngày, thưởng tăng dần, ngày 7 lớn nhất; bỏ một ngày thì quay về ngày 1. */
+
+const PT_TIERS_DEF = [
+    ['key' => 'member',   'name' => 'Thành viên', 'min' => 0,        'bonus' => 0,  'discount' => 0, 'rate' => 100, 'ck' => 1,   'color' => '#64748b'],
+    ['key' => 'silver',   'name' => 'Bạc',        'min' => 200000,   'bonus' => 2,  'discount' => 0, 'rate' => 100, 'ck' => 1.2, 'color' => '#94a3b8'],
+    ['key' => 'gold',     'name' => 'Vàng',       'min' => 1000000,  'bonus' => 4,  'discount' => 3, 'rate' => 95,  'ck' => 1.5, 'color' => '#d4a017'],
+    ['key' => 'platinum', 'name' => 'Bạch kim',   'min' => 3000000,  'bonus' => 6,  'discount' => 5, 'rate' => 90,  'ck' => 2,   'color' => '#0ea5e9'],
+    ['key' => 'diamond',  'name' => 'Kim cương',  'min' => 10000000, 'bonus' => 10, 'discount' => 8, 'rate' => 80,  'ck' => 3,   'color' => '#8b5cf6'],
+];
+const PT_CHECKIN_DEF = '100,150,200,250,300,400,1024';   // MB ngày 1 → 7
+
+/** Danh sách cấp (đã kiểm tra, sắp theo mốc tăng dần). Setting hỏng → dùng mặc định. */
+function ptTiers(): array {
+    static $memo = null; $raw = ptCfg('pt_tiers');
+    if ($memo !== null && $memo[0] === $raw) return $memo[1];
+    $list = $raw !== '' ? json_decode($raw, true) : null;
+    if (!is_array($list) || !$list) $list = PT_TIERS_DEF;
+    $out = [];
+    foreach (array_values($list) as $i => $t) {
+        if (!is_array($t)) continue;
+        $out[] = ['key' => preg_replace('/[^a-z0-9_-]/', '', strtolower((string)($t['key'] ?? 't' . $i))) ?: 't' . $i,
+            'name' => mb_substr(trim((string)($t['name'] ?? '')) ?: 'Cấp ' . ($i + 1), 0, 24),
+            'min' => max(0, (int)($t['min'] ?? 0)),
+            'bonus' => max(0, min(50, (float)($t['bonus'] ?? 0))),
+            'discount' => max(0, min(50, (int)($t['discount'] ?? 0))),
+            'rate' => max(10, min(100, (int)($t['rate'] ?? 100))),
+            'ck' => max(0, min(10, (float)($t['ck'] ?? 1))),
+            'color' => preg_match('/^#[0-9a-f]{6}$/i', (string)($t['color'] ?? '')) ? strtolower($t['color']) : '#64748b'];
+    }
+    usort($out, fn($a, $b) => $a['min'] <=> $b['min']);
+    if (!$out || $out[0]['min'] > 0) array_unshift($out, PT_TIERS_DEF[0]);   // luôn có cấp khởi điểm
+    $memo = [$raw, $out];
+    return $out;
+}
+function ptLevelsOn(): bool { return ptCfg('pt_levels_on') === '1'; }
+function ptCheckinOn(): bool { return ptCfg('pt_checkin_on') === '1'; }
+
+/** Tổng tiền đã nạp thành công của tài khoản */
+function ptSpend(int $acc): int {
+    $s = db()->prepare("SELECT COALESCE(SUM(paid), 0) FROM pt_topups WHERE account_id = ? AND status = 'paid'"); $s->execute([$acc]);
+    return (int)$s->fetchColumn();
+}
+/** [chỉ số, cấp hiện tại, cấp kế tiếp|null] theo tổng nạp */
+function ptTierFor(int $spend): array {
+    $t = ptTiers(); $i = 0;
+    foreach ($t as $k => $x) if ($spend >= $x['min']) $i = $k;
+    return [$i, $t[$i], $t[$i + 1] ?? null];
+}
+/** Cấp hiện tại của tài khoản (tắt cấp độ → cấp khởi điểm, không quyền lợi) */
+function ptTierOf(array $a): array {
+    if (!ptLevelsOn()) return ['key' => 'member', 'name' => '', 'min' => 0, 'bonus' => 0, 'discount' => 0, 'rate' => 100, 'ck' => 1, 'color' => '#64748b'];
+    return ptTierFor(ptSpend((int)$a['id']))[1];
+}
+
+/** px_user_id → hệ số tính lưu lượng (chỉ khách có rate < 100). Dùng khi node báo lưu lượng; nhớ 120 giây. */
+function ptTierRateMap(): array {
+    if (!ptLevelsOn()) return [];
+    $cut = array_filter(ptTiers(), fn($t) => $t['rate'] < 100);
+    if (!$cut) return [];
+    return \Illuminate\Support\Facades\Cache::remember('pt:tier_rate:' . md5(ptCfg('pt_tiers')), 120, function () {
+        $map = [];
+        $q = db()->query("SELECT a.px_user_id, COALESCE(SUM(t.paid), 0) s FROM pt_accounts a JOIN pt_topups t ON t.account_id = a.id AND t.status = 'paid' WHERE a.px_user_id IS NOT NULL GROUP BY a.px_user_id");
+        foreach ($q->fetchAll() as $r) { $t = ptTierFor((int)$r['s'])[1]; if ($t['rate'] < 100) $map[(int)$r['px_user_id']] = $t['rate'] / 100; }
+        return $map;
+    });
+}
+
+/** Thưởng nạp tiền theo cấp (gọi sau khi tiền nạp đã vào ví). Cấp tính TRƯỚC lần nạp này. */
+function ptTopupBonus(array $t, int $credit): void {
+    if (!ptLevelsOn() || $credit <= 0) return;
+    $spendBefore = ptSpend((int)$t['account_id']) - (int)$t['paid'];
+    $tier = ptTierFor(max(0, $spendBefore))[1];
+    $bonus = (int)floor($credit * $tier['bonus'] / 100);
+    if ($bonus <= 0) return;
+    ptLedger((int)$t['account_id'], $bonus, 'bonus', 'Thưởng cấp ' . $tier['name'] . ' +' . rtrim(rtrim(number_format($tier['bonus'], 1, '.', ''), '0'), '.') . '% cho lần nạp ' . $t['code']);
+}
+
+/* ---------- điểm danh ---------- */
+function ptToday(int $offsetDays = 0): string { return (new DateTimeImmutable('now', new DateTimeZone('Asia/Ho_Chi_Minh')))->modify(($offsetDays >= 0 ? '+' : '') . $offsetDays . ' day')->format('Y-m-d'); }
+/** MB thưởng ngày 1 → 7 */
+function ptCheckinMb(): array {
+    $v = array_values(array_filter(array_map('intval', preg_split('/[\s,;]+/', ptCfg('pt_checkin_mb') ?: PT_CHECKIN_DEF)), fn($x) => $x > 0));
+    $v = array_map(fn($x) => min($x, 102400), array_slice($v, 0, 14));
+    return $v ?: array_map('intval', explode(',', PT_CHECKIN_DEF));
+}
+/** Tình trạng điểm danh: đã điểm danh hôm nay chưa, chuỗi hiện tại, ngày kế tiếp trong vòng và thưởng tương ứng */
+function ptCheckinState(array $a): array {
+    $s = db()->prepare('SELECT day, streak, reward_bytes FROM pt_checkins WHERE account_id = ? AND day >= ? ORDER BY day DESC LIMIT 1');
+    $s->execute([$a['id'], ptToday(-1)]); $last = $s->fetch() ?: null;
+    $today = ptToday();
+    $done = $last && $last['day'] === $today;
+    $streak = $last ? (int)$last['streak'] : 0;   // chuỗi còn sống nếu điểm danh hôm qua hoặc hôm nay
+    $mb = ptCheckinMb(); $n = count($mb);
+    $tier = ptTierOf($a);
+    $nextIdx = $done ? $streak % $n : $streak % $n;   // vị trí (0..n-1) của lần điểm danh kế tiếp
+    $doneInCycle = $done ? (($streak - 1) % $n) + 1 : $streak % $n;   // số ô đã tick trong vòng hiện tại
+    $px = null; if (!empty($a['px_user_id'])) { $q = db()->prepare('SELECT expired_at, transfer_enable FROM px_users WHERE id = ?'); $q->execute([(int)$a['px_user_id']]); $px = $q->fetch() ?: null; }
+    $reason = null;
+    if (!$px || empty($a['plan_id'])) $reason = 'Cần có gói đang dùng để nhận thưởng dung lượng.';
+    elseif (!empty($px['expired_at']) && strtotime($px['expired_at'] . ' UTC') < time()) $reason = 'Gói đã hết hạn — gia hạn để nhận thưởng.';
+    elseif ((int)$px['transfer_enable'] === 0) $reason = 'Gói không giới hạn dung lượng — không cần thưởng thêm.';
+    return ['on' => ptCheckinOn(), 'done' => $done, 'streak' => $streak, 'cycle' => $mb, 'mult' => $tier['ck'],
+        'ticked' => $doneInCycle, 'next_day' => $nextIdx + 1, 'next_mb' => (int)round($mb[$nextIdx] * $tier['ck']), 'blocked' => $reason];
+}
+function ptCheckin(array $a): array {
+    if (!ptCheckinOn()) fail('Điểm danh đang tắt.', 403);
+    $st = ptCheckinState($a);
+    if ($st['done']) fail('Hôm nay bạn đã điểm danh rồi — quay lại vào ngày mai nhé.', 409);
+    if ($st['blocked']) fail($st['blocked'], 400);
+    $tier = ptTierOf($a);
+    $mb = $st['next_mb']; $bytes = $mb * 1048576;
+    $pdo = db(); $pdo->beginTransaction();
+    try {
+        $pdo->prepare('INSERT INTO pt_checkins (account_id, day, streak, reward_bytes, tier, created_at) VALUES (?,?,?,?,?,?)')
+            ->execute([$a['id'], ptToday(), $st['streak'] + 1, $bytes, $tier['name'] ?: null, lnow()]);
+        $u = $pdo->prepare('UPDATE px_users SET transfer_enable = transfer_enable + ?, updated_at = ? WHERE id = ? AND transfer_enable > 0');
+        $u->execute([$bytes, lnow(), (int)$a['px_user_id']]);
+        if ($u->rowCount() !== 1) throw new RuntimeException('no-px');
+        $pdo->commit();
+    } catch (\Illuminate\Database\QueryException|PDOException $e) {
+        $pdo->rollBack();
+        if (str_contains(strtolower($e->getMessage()), 'unique') || str_contains($e->getMessage(), '23000')) fail('Hôm nay bạn đã điểm danh rồi — quay lại vào ngày mai nhé.', 409);
+        throw $e;
+    } catch (RuntimeException $e) { $pdo->rollBack(); fail('Cần có gói đang dùng để nhận thưởng dung lượng.', 400); }
+    return ['mb' => $mb, 'day' => $st['next_day'], 'streak' => $st['streak'] + 1];
+}
+
+/** Dữ liệu cho thẻ "Cấp độ & điểm danh" ở trang chủ */
+function ptRewardsOut(array $a): array {
+    $out = ['levels' => null, 'checkin' => ptCheckinOn() ? ptCheckinState($a) : null, 'cur' => ptCur(), 'dec' => PT_DEC[ptCur()]];
+    if (ptLevelsOn()) {
+        $spend = ptSpend((int)$a['id']); [$i, $t, $next] = ptTierFor($spend);
+        $out['levels'] = ['spend' => $spend, 'index' => $i, 'tier' => $t, 'next' => $next, 'need' => $next ? max(0, $next['min'] - $spend) : 0, 'tiers' => ptTiers()];
+    }
+    return $out;
+}

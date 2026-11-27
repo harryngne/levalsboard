@@ -1,0 +1,67 @@
+{
+    "name": "Quà tặng thành viên mới",
+    "code": "welcome_gift",
+    "version": "1.0.0",
+    "type": "feature",
+    "author": "Levals Team",
+    "url": "https://github.com/harryngne/levals-vpn",
+    "description": "Tự động cộng tiền thưởng vào ví, cấp gói lưu lượng dùng thử và gửi thông báo chào mừng vào bảng thông báo khi khách hàng đăng ký mới.",
+    "requires": {
+        "php": "^8.2"
+    },
+    "config": {
+        "bonus_balance": {
+            "type": "number",
+            "label": "Tiền thưởng vào ví (đơn vị nhỏ nhất)",
+            "placeholder": "0",
+            "description": "Số tiền cộng vào ví ngay khi đăng ký (đơn vị nhỏ nhất, vd: 10000 cho 10.000₫ hoặc 100 cho $1.00; 0 = tắt).",
+            "default": 0
+        },
+        "trial_hours": {
+            "type": "number",
+            "label": "Thời gian dùng thử (giờ)",
+            "placeholder": "24",
+            "description": "Số giờ hiệu lực của gói dùng thử miễn phí (0 = tắt dùng thử).",
+            "default": 24
+        },
+        "trial_gb": {
+            "type": "number",
+            "label": "Dung lượng dùng thử (GB)",
+            "placeholder": "2",
+            "description": "Tổng lưu lượng GB cấp cho khách hàng mới trải nghiệm (0 = tắt dùng thử).",
+            "default": 2
+        },
+        "trial_group_id": {
+            "type": "number",
+            "label": "ID nhóm máy chủ dùng thử",
+            "placeholder": "1",
+            "description": "ID của nhóm quyền node (px_groups.id) cho phép khách dùng thử kết nối.",
+            "default": 1
+        },
+        "trial_device_limit": {
+            "type": "number",
+            "label": "Giới hạn thiết bị đồng thời",
+            "placeholder": "2",
+            "description": "Số thiết bị tối đa được kết nối cùng lúc trong thời gian dùng thử (0 = không giới hạn).",
+            "default": 2
+        },
+        "trial_speed_limit": {
+            "type": "number",
+            "label": "Giới hạn tốc độ (Mbps)",
+            "placeholder": "100",
+            "description": "Tốc độ tối đa Mbps khi dùng thử (0 = không giới hạn).",
+            "default": 100
+        },
+        "welcome_title": {
+            "type": "string",
+            "label": "Tiêu đề thông báo chào mừng",
+            "default": "🎁 Quà chào mừng thành viên mới"
+        },
+        "welcome_notice": {
+            "type": "textarea",
+            "label": "Nội dung thông báo chào mừng (pt_notifs)",
+            "description": "Ghi vào hộp thư thông báo của khách. Hỗ trợ biến: {email}, {bonus}, {hours}, {gb}. Để trống nếu không muốn gửi.",
+            "default": "Xin chào {email}! Chào mừng bạn gia nhập hệ thống. Tài khoản của bạn vừa nhận được gói trải nghiệm {gb} GB trong {hours} giờ. Chúc bạn kết nối mượt mà!"
+        }
+    }
+}

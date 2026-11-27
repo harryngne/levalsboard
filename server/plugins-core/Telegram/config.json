@@ -1,0 +1,78 @@
+{
+    "name": "Cảnh báo Telegram nâng cao",
+    "code": "telegram",
+    "version": "1.1.0",
+    "type": "notify",
+    "author": "Levals Team",
+    "url": "https://github.com/harryngne/levals-vpn",
+    "description": "Gửi cảnh báo thời gian thực qua Bot Telegram hoặc Webhook tuỳ chỉnh khi có khách đăng ký mới, thanh toán đơn hàng hoặc gửi yêu cầu hỗ trợ.",
+    "requires": {
+        "php": "^8.2"
+    },
+    "config": {
+        "bot_token": {
+            "type": "password",
+            "label": "Bot Token riêng (tuỳ chọn)",
+            "placeholder": "123456789:ABCdefGHIjklMNOpqrSTUvwxYZ",
+            "description": "Để trống để dùng chung Bot Token đã cấu hình trong Cổng khách hàng.",
+            "default": ""
+        },
+        "chat_id": {
+            "type": "string",
+            "label": "Chat ID / Nhóm nhận thông báo",
+            "placeholder": "-1001234567890, 987654321",
+            "description": "Hỗ trợ nhiều ID cách nhau dấu phẩy. Để trống sẽ gửi tới Chat ID quản trị mặc định.",
+            "default": ""
+        },
+        "thread_id": {
+            "type": "string",
+            "label": "Message Thread ID (Topic)",
+            "placeholder": "Ví dụ: 42",
+            "description": "Điền ID chủ đề nếu nhóm Telegram bật chế độ Topics.",
+            "default": ""
+        },
+        "extra_webhook": {
+            "type": "string",
+            "label": "Webhook phụ (JSON POST)",
+            "placeholder": "https://hooks.example.com/vpn-events",
+            "description": "Tuỳ chọn đẩy đồng thời sự kiện sang n8n / Make / Discord / hệ thống nội bộ.",
+            "default": ""
+        },
+        "notify_register": {
+            "type": "boolean",
+            "label": "Thông báo khi có đăng ký mới",
+            "description": "Bắn tin khi sự kiện user.register.after kích hoạt.",
+            "default": true
+        },
+        "notify_order": {
+            "type": "boolean",
+            "label": "Thông báo khi thanh toán thành công",
+            "description": "Bắn tin khi sự kiện order.paid.after kích hoạt.",
+            "default": true
+        },
+        "notify_ticket": {
+            "type": "boolean",
+            "label": "Thông báo khi có ticket mới / khách phản hồi",
+            "description": "Bắn tin khi sự kiện ticket.create.after hoặc ticket.reply.user.after kích hoạt.",
+            "default": true
+        },
+        "tpl_register": {
+            "type": "textarea",
+            "label": "Mẫu tin nhắn đăng ký mới",
+            "description": "Biến hỗ trợ: {email}, {ip}, {invite}, {site}, {time}",
+            "default": "🆕 [Đăng ký mới] {site}\n👤 Email: {email}\n🌐 IP: {ip}\n🎁 Mã mời: {invite}\n🕒 Lúc: {time}"
+        },
+        "tpl_order": {
+            "type": "textarea",
+            "label": "Mẫu tin nhắn đơn hàng thành công",
+            "description": "Biến hỗ trợ: {email}, {trade_no}, {amount}, {plan}, {method}, {site}, {time}",
+            "default": "💰 [Thanh toán thành công] {site}\n👤 Khách: {email}\n🧾 Mã đơn: #{trade_no}\n📦 Nội dung: {plan}\n💳 Số tiền: {amount} ({method})\n🕒 Lúc: {time}"
+        },
+        "tpl_ticket": {
+            "type": "textarea",
+            "label": "Mẫu tin nhắn yêu cầu hỗ trợ",
+            "description": "Biến hỗ trợ: {event}, {id}, {email}, {subject}, {content}, {site}, {time}",
+            "default": "🎫 [{event}] #{id} · {site}\n👤 Khách: {email}\n📌 Chủ đề: {subject}\n💬 Nội dung: {content}\n🕒 Lúc: {time}"
+        }
+    }
+}

@@ -1,0 +1,71 @@
+# Caddyfile cho Octane + FrankenPHP (Levals VPN). Dùng: php artisan octane:start --caddyfile=Caddyfile
+{
+	{$CADDY_GLOBAL_OPTIONS}
+
+	admin {$CADDY_SERVER_ADMIN_HOST}:{$CADDY_SERVER_ADMIN_PORT}
+
+	frankenphp {
+		# Giới hạn tải lên (ảnh/video gửi thẳng tới ~4MB, phần lớn hơn được chia nhỏ 2MB/lần) + bộ nhớ cho xử lý ảnh
+		php_ini upload_max_filesize 64M
+		php_ini post_max_size 80M
+		php_ini memory_limit 512M
+		php_ini max_file_uploads 30
+		php_ini expose_php Off
+		php_ini opcache.enable 1
+		php_ini opcache.memory_consumption 192
+		worker {
+			file "{$APP_PUBLIC_PATH}/frankenphp-worker.php"
+			{$CADDY_SERVER_WORKER_DIRECTIVE}
+			{$CADDY_SERVER_WATCH_DIRECTIVES}
+		}
+	}
+}
+
+{$CADDY_EXTRA_CONFIG}
+
+{$CADDY_SERVER_SERVER_NAME} {
+	log {
+		level {$CADDY_SERVER_LOG_LEVEL}
+
+		# Redact the authorization query parameter that can be set by Mercure...
+		format filter {
+			wrap {$CADDY_SERVER_LOGGER}
+			fields {
+				request>uri query {
+					replace authorization REDACTED
+				}
+			}
+		}
+	}
+
+	# Compressing the Mercure stream costs memory per subscriber and enables BREACH-style attacks...
+	@compressible not path /.well-known/mercure
+
+	route {
+		root * "{$APP_PUBLIC_PATH}"
+		encode @compressible zstd br gzip
+
+		# Mercure configuration is injected here...
+		{$CADDY_SERVER_EXTRA_DIRECTIVES}
+
+		# Bản 11.1: PHP chỉ kiểm tra quyền rồi trả header X-Vpn-Sendfile → Caddy tự gửi file (video/ảnh lớn, hỗ trợ tua/Range)
+		# mà không giữ tiến trình PHP. Header này chỉ PHP của app đặt được (là header TRẢ VỀ, máy khách không chèn được).
+		intercept {
+			@sendfile header X-Vpn-Sendfile *
+			handle_response @sendfile {
+				root * /
+				rewrite * {resp.header.X-Vpn-Sendfile}
+				method * GET
+				header -X-Vpn-Sendfile
+				file_server
+			}
+		}
+
+		php_server {
+			index frankenphp-worker.php
+			try_files {path} frankenphp-worker.php
+			# Required for the public/storage/ directory...
+			resolve_root_symlink
+		}
+	}
+}

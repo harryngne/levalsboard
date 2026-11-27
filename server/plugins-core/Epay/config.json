@@ -1,0 +1,57 @@
+{
+    "name": "Cổng thanh toán EPay (易支付)",
+    "code": "epay",
+    "version": "1.0.0",
+    "type": "payment",
+    "author": "Levals Team",
+    "url": "https://github.com/harryngne/levals-vpn",
+    "description": "Cổng thanh toán EPay chuẩn chữ ký MD5 (hỗ trợ Alipay, WeChat Pay, USDT/QR), tích hợp qua PaymentInterface và bộ lọc available_payment_methods.",
+    "requires": {
+        "php": "^8.2"
+    },
+    "config": {
+        "url": {
+            "type": "string",
+            "label": "Địa chỉ cổng EPay (API URL)",
+            "placeholder": "https://pay.example.com",
+            "description": "Địa chỉ gốc của hệ thống EPay (không cần /submit.php ở cuối).",
+            "default": "",
+            "required": true
+        },
+        "pid": {
+            "type": "string",
+            "label": "Merchant ID (PID)",
+            "placeholder": "1001",
+            "description": "Mã thương nhân do nhà cung cấp EPay cấp.",
+            "default": "",
+            "required": true
+        },
+        "key": {
+            "type": "password",
+            "label": "Merchant Secret Key",
+            "placeholder": "Nhập khoá bí mật ký MD5",
+            "description": "Khoá bí mật dùng để ký và xác thực callback MD5 (được mã hoá AEAD trên CSDL).",
+            "default": "",
+            "required": true
+        },
+        "payment_type": {
+            "type": "select",
+            "label": "Kênh thanh toán mặc định",
+            "description": "Kênh truyền sang EPay khi khách không chọn kênh phụ.",
+            "default": "alipay",
+            "options": [
+                { "label": "Alipay (支付宝)", "value": "alipay" },
+                { "label": "WeChat Pay (微信支付)", "value": "wxpay" },
+                { "label": "QQ Wallet (QQ钱包)", "value": "qqpay" },
+                { "label": "USDT", "value": "usdt" }
+            ]
+        },
+        "exchange_rate": {
+            "type": "number",
+            "label": "Tỷ giá quy đổi (1 CNY = ? nội tệ)",
+            "placeholder": "3500",
+            "description": "Nếu tiền tệ hệ thống là VND thì đặt tỷ giá VND/CNY (vd 3500). Đặt 1 nếu tính trực tiếp.",
+            "default": 1
+        }
+    }
+}

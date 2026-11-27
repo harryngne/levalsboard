@@ -1,0 +1,11 @@
+.git
+.github
+data/
+server/.env
+server/vendor/
+server/storage/logs/*
+server/storage/framework/cache/*
+server/storage/framework/sessions/*
+server/storage/framework/views/*
+server/storage/app/vpn/*
+README*.md

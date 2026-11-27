@@ -1,0 +1,53 @@
+{
+    "name": "Chống lạm dụng Đăng ký & Đăng nhập",
+    "code": "anti_abuse",
+    "version": "1.0.0",
+    "type": "auth",
+    "author": "Levals Team",
+    "url": "https://github.com/harryngne/levals-vpn",
+    "description": "Bảo vệ cổng xác thực trước bot đăng ký hàng loạt: chặn mẫu email bằng Regex, chặn IP / dải mạng CIDR và giới hạn tốc độ tạo tài khoản theo giờ.",
+    "requires": {
+        "php": "^8.2"
+    },
+    "config": {
+        "blocked_email_regex": {
+            "type": "textarea",
+            "label": "Mẫu Regex Email bị chặn (mỗi dòng 1 mẫu)",
+            "placeholder": "/\\d{7,}@/i\n/@spamdomain\\.com$/i",
+            "description": "Hỗ trợ biểu thức chính quy PCRE hoặc chuỗi con đuôi tên miền. Khớp mẫu nào sẽ từ chối đăng ký ngay.",
+            "default": ""
+        },
+        "blocked_ips": {
+            "type": "textarea",
+            "label": "Danh sách IP hoặc dải CIDR bị cấm",
+            "placeholder": "203.0.113.5\n198.51.100.0/24",
+            "description": "Chặn cả đăng ký lẫn đăng nhập từ các địa chỉ IPv4/IPv6 hoặc dải mạng CIDR này.",
+            "default": ""
+        },
+        "block_plus_alias": {
+            "type": "boolean",
+            "label": "Chặn bí danh dấu cộng (+tag) trong Email",
+            "description": "Từ chối các địa chỉ dạng user+1@gmail.com nhằm ngăn lách giới hạn dùng thử.",
+            "default": false
+        },
+        "max_reg_per_hour": {
+            "type": "number",
+            "label": "Số lượt đăng ký tối đa mỗi IP / giờ",
+            "placeholder": "5",
+            "description": "Giới hạn số tài khoản mới tạo từ cùng một IP trong vòng 60 phút qua (0 = không giới hạn).",
+            "default": 5
+        },
+        "max_login_attempts_10m": {
+            "type": "number",
+            "label": "Số yêu cầu đăng nhập tối đa mỗi IP / 10 phút",
+            "placeholder": "30",
+            "description": "Chống dò mật khẩu tốc độ cao theo IP (0 = không giới hạn).",
+            "default": 30
+        },
+        "reject_message": {
+            "type": "string",
+            "label": "Thông báo từ chối hiển thị cho người dùng",
+            "default": "Yêu cầu bị từ chối bởi hệ thống chống lạm dụng. Vui lòng thử lại sau."
+        }
+    }
+}

@@ -1,0 +1,49 @@
+#!/usr/bin/env php
+<?php
+
+define('LARAVEL_START', microtime(true));
+
+/*
+|--------------------------------------------------------------------------
+| Nạp trình tự động tải lớp (Composer)
+|--------------------------------------------------------------------------
+|
+| Composer sinh sẵn bộ tải lớp cho toàn bộ ứng dụng (kể cả app/Core/*.php
+| khai báo trong "autoload.files"), nên không phải require thủ công.
+|
+*/
+
+require __DIR__.'/vendor/autoload.php';
+
+$app = require_once __DIR__.'/bootstrap/app.php';
+
+/*
+|--------------------------------------------------------------------------
+| Chạy lệnh Artisan
+|--------------------------------------------------------------------------
+|
+| Lệnh được gõ ở dòng lệnh (vd: migrate, db:seed, vpn:tick, vpn:import,
+| octane:frankenphp) sẽ được console kernel thực thi và in kết quả ra màn hình.
+|
+*/
+
+$kernel = $app->make(Illuminate\Contracts\Console\Kernel::class);
+
+$status = $kernel->handle(
+    $input = new Symfony\Component\Console\Input\ArgvInput,
+    new Symfony\Component\Console\Output\ConsoleOutput
+);
+
+/*
+|--------------------------------------------------------------------------
+| Kết thúc ứng dụng
+|--------------------------------------------------------------------------
+|
+| Chạy các việc dọn dẹp cuối (sự kiện terminating) rồi trả mã thoát của lệnh
+| cho hệ điều hành (0 = thành công) — Supervisor / cron dựa vào mã này.
+|
+*/
+
+$kernel->terminate($input, $status);
+
+exit($status);

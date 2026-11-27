@@ -1,0 +1,48 @@
+{
+    "name": "Tuỳ biến Link đăng ký & Thông báo",
+    "code": "sub_customizer",
+    "version": "1.0.0",
+    "type": "feature",
+    "author": "Levals Team",
+    "url": "https://github.com/harryngne/levals-vpn",
+    "description": "Chèn thêm các dòng thông tin tuỳ chỉnh (tên miền mới, kênh hỗ trợ, dung lượng còn lại) lên đầu danh sách node đăng ký và lọc bớt node theo điều kiện.",
+    "requires": {
+        "php": "^8.2"
+    },
+    "config": {
+        "prepend_info_nodes": {
+            "type": "boolean",
+            "label": "Hiện dòng thông tin tuỳ chỉnh đầu danh sách",
+            "description": "Tạo các node thông tin ở đầu cấu hình Clash / Shadowrocket / Sing-box.",
+            "default": true
+        },
+        "custom_lines": {
+            "type": "textarea",
+            "label": "Các dòng thông tin đầu danh sách (mỗi dòng 1 mục)",
+            "placeholder": "🌐 Trang chủ: {site}\n📊 Còn lại: {remaining_gb} GB",
+            "description": "Biến hỗ trợ: {site}, {email}, {expire}, {remaining_gb}, {total_gb}.",
+            "default": "🌐 Trang chủ chính thức: {site}\n💬 Hỗ trợ kỹ thuật 24/7 trên cổng khách hàng"
+        },
+        "exclude_keywords": {
+            "type": "string",
+            "label": "Ẩn node chứa từ khoá",
+            "placeholder": "maintain, internal, test",
+            "description": "Danh sách từ khoá cách nhau dấu phẩy — các node có tên khớp sẽ được ẩn khỏi link đăng ký.",
+            "default": ""
+        },
+        "max_rate": {
+            "type": "number",
+            "label": "Ẩn node có hệ số tính cước lớn hơn (0 = tắt)",
+            "placeholder": "0",
+            "description": "Ví dụ đặt 3 để ẩn toàn bộ các node cao cấp có hệ số > 3x.",
+            "default": 0
+        },
+        "portal_banner": {
+            "type": "string",
+            "label": "Thông báo ghim trên cấu hình công khai cổng khách",
+            "placeholder": "Tên miền dự phòng: https://backup.example.com",
+            "description": "Đính kèm khoá sub_notice vào phản hồi portal.public_config.",
+            "default": ""
+        }
+    }
+}

@@ -1,0 +1,82 @@
+services:
+  levalsboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: levalsboard-app
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_NAME: "${APP_NAME:-LevalsBoard}"
+      APP_ENV: production
+      APP_DEBUG: "false"
+      APP_URL: "${APP_URL:-https://dash.example.com}"
+      APP_LOCALE: "${APP_LOCALE:-vi}"
+      VPN_DB: mysql
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_DATABASE: "${DB_DATABASE:-levalsboard}"
+      DB_USERNAME: "${DB_USERNAME:-levalsboard}"
+      DB_PASSWORD: "${DB_PASSWORD:-ChangeMe_StrongDbPass_2026!}"
+      QUEUE_CONNECTION: redis
+      CACHE_STORE: redis
+      REDIS_CLIENT: phpredis
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
+      REDIS_PREFIX: levalsboard_
+      VPN_REDIS: "1"
+      HORIZON_PREFIX: "levalsboard_horizon:"
+      TRUSTED_PROXIES: "*"
+      VPN_PORT: "8110"
+      VPN_WS_PORT: "8112"
+      VPN_WORKERS: "${VPN_WORKERS:-4}"
+      VPN_ADMIN_PATH: "${VPN_ADMIN_PATH:-admin}"
+      VPN_ADMIN_EMAIL: "${VPN_ADMIN_EMAIL:-admin@example.com}"
+      VPN_ADMIN_PASSWORD: "${VPN_ADMIN_PASSWORD:-}"
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${VPN_PORT:-8110}:8110"
+      - "${BIND_IP:-127.0.0.1}:${VPN_WS_PORT:-8112}:8112"
+    volumes:
+      - ./data/storage:/app/server/storage
+      - ./data/plugins:/app/server/plugins
+
+  mysql:
+    image: mysql:8.0
+    container_name: levalsboard-mysql
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+    environment:
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:-ChangeMe_RootPass_2026!}"
+      MYSQL_DATABASE: "${DB_DATABASE:-levalsboard}"
+      MYSQL_USER: "${DB_USERNAME:-levalsboard}"
+      MYSQL_PASSWORD: "${DB_PASSWORD:-ChangeMe_StrongDbPass_2026!}"
+      TZ: UTC
+    volumes:
+      - ./data/mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-ChangeMe_RootPass_2026!}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: levalsboard-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - ./data/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5

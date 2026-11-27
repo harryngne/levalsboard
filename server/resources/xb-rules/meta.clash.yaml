@@ -1,0 +1,77 @@
+# Cấu hình Clash Meta (mihomo) — mẫu Meta Verified: Facebook / Instagram / Messenger / WhatsApp / Threads đi node Mỹ.
+# Gán cho khách: Admin → Mẫu cấu hình → Clash Meta → Một khách. Node Mỹ trong gói của khách tự được thêm (theo trường "Quốc gia" = US của node).
+# Mục "@US" trong proxies được thay bằng các node Mỹ của gói (nước khác: "@GB", nhiều nước: "@US|CA"); node đầu = lựa chọn mặc định.
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+unified-delay: true
+tcp-concurrent: true
+ipv6: false
+
+dns:
+  enable: true
+  ipv6: false
+  # chống rò DNS: truy vấn DNS đi theo luật → qua VPN
+  respect-rules: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  default-nameserver:
+    - 1.1.1.1
+    - 8.8.8.8
+  proxy-server-nameserver:
+    - https://1.1.1.1/dns-query
+    - https://8.8.8.8/dns-query
+  nameserver:
+    - https://1.1.1.1/dns-query
+    - https://8.8.8.8/dns-query
+  fake-ip-filter:
+    - "*.lan"
+    - "*.local"
+    - "+.stun.*.*"
+    - "+.msftncsi.com"
+    - "+.msftconnecttest.com"
+
+proxies:
+
+proxy-groups:
+  - { name: "$app_name", type: select, proxies: ["Tự động", "Dự phòng", "DIRECT"], icon: "https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Final.png" }
+  - { name: "Tự động", type: url-test, proxies: [], url: "http://www.gstatic.com/generate_204", interval: 300, tolerance: 50 }
+  - { name: "Dự phòng", type: fallback, proxies: [], url: "http://www.gstatic.com/generate_204", interval: 300 }
+  # Meta: node Mỹ của gói đứng đầu; gói không có node Mỹ thì còn $app_name / DIRECT
+  - { name: "Facebook", type: select, proxies: ["@US", "$app_name", "DIRECT"], icon: "https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Facebook.png" }
+  - { name: "Việt Nam", type: select, proxies: ["DIRECT", "$app_name"] }
+
+rule-providers:
+  facebook:
+    type: http
+    behavior: classical
+    format: yaml
+    url: "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/Facebook/Facebook.yaml"
+    path: ./ruleset/facebook.yaml
+    interval: 86400
+
+rules:
+  # Meta (no-resolve: luật IP trong danh sách không bắt tra DNS cho mọi tên miền)
+  - RULE-SET,facebook,Facebook,no-resolve
+  - DOMAIN-SUFFIX,threads.net,Facebook
+  - DOMAIN-SUFFIX,threads.com,Facebook
+  # Quảng cáo phổ biến
+  - DOMAIN-SUFFIX,doubleclick.net,REJECT
+  - DOMAIN-SUFFIX,googlesyndication.com,REJECT
+  # Trang & ứng dụng Việt Nam (ngân hàng, ví…) đi thẳng
+  - DOMAIN-SUFFIX,vn,Việt Nam
+  - DOMAIN-SUFFIX,zalo.me,Việt Nam
+  - DOMAIN-SUFFIX,zaloapp.com,Việt Nam
+  - DOMAIN-SUFFIX,zadn.vn,Việt Nam
+  - DOMAIN-SUFFIX,momo.vn,Việt Nam
+  # Mạng nội bộ
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,17.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  # Còn lại: IP Việt Nam đi thẳng, mọi thứ khác qua VPN
+  - GEOIP,VN,Việt Nam,no-resolve
+  - MATCH,$app_name

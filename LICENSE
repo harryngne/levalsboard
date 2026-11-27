@@ -1,0 +1,6 @@
+Copyright (c) 2026 Levals Team (https://github.com/harryngne/levalsboard). All rights reserved.
+
+This repository distributes pre-built deployment packages of LevalsBoard for authorized installation and evaluation.
+Redistribution, resale, decompilation, or removal of licensing/branding mechanisms without explicit written permission from the copyright holder is prohibited.
+
+Third-party open-source components (Laravel Framework, FrankenPHP, Xboard protocol & subscription compatibility layers under MIT License, WebAuthn under MIT License) remain subject to their respective open-source licenses.
