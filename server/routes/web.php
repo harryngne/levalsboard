@@ -154,7 +154,7 @@ $page = function (Request $r, string $name = 'index.html', array $extra = [], ?c
     if (preg_match_all('#<meta (?![^>]*http-equiv)[^>]*>|<link rel="(?:manifest|icon|apple-touch-icon)"[^>]*>|<title>[^<]*</title>#i', $html, $mm)) $keep = implode("\n", $mm[0]);
     $nonce = rtrim(strtr(base64_encode(random_bytes(18)), '+/', '-_'), '=');
     $body = '<!doctype html><html lang="vi"><head>' . $keep
-        . '<style>html,body{margin:0;background:#fff}@media(prefers-color-scheme:dark){html,body{background:#000}}</style></head><body>'
+        . '<style>html,body{margin:0;background:#f5f6fa}@media(prefers-color-scheme:dark){html,body{background:#0a0b0f}}</style></head><body>'
         . '<noscript><p style="font:16px system-ui;padding:24px">Trang này cần bật JavaScript. <a href="' . e($r->fullUrl()) . '">Mở lại</a></p></noscript>'
         . '<script nonce="' . $nonce . '">(function(){try{var h=location.hash;if(h)sessionStorage.setItem("sg_h",h)}catch(e){}'
         . 'document.cookie="sg_shell=1; Max-Age=5; Path=/; SameSite=Lax"+(location.protocol==="https:"?"; Secure":"");'
