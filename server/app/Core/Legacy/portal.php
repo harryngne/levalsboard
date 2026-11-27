@@ -430,18 +430,30 @@ function ptPlanRow(array $r): array {
     }
     $basePrices = [];
     foreach ($allPeriods as $p) {
-        if ($rawPrices[$p] === null) { $basePrices[$p] = null; continue; }
-        if ($planCur === $baseCur) $basePrices[$p] = $rawPrices[$p];
-        elseif (isset($fxOverrides[$baseCur][$p])) $basePrices[$p] = $fxOverrides[$baseCur][$p];
-        else $basePrices[$p] = ptConvertMinor($rawPrices[$p], $planCur, $baseCur);
+        if ($rawPrices[$p] !== null) {
+            if ($planCur === $baseCur) $basePrices[$p] = $rawPrices[$p];
+            elseif (isset($fxOverrides[$baseCur][$p])) $basePrices[$p] = $fxOverrides[$baseCur][$p];
+            else $basePrices[$p] = ptConvertMinor($rawPrices[$p], $planCur, $baseCur);
+        } elseif (isset($fxOverrides[$baseCur][$p])) {
+            $basePrices[$p] = $fxOverrides[$baseCur][$p];
+        } else {
+            $fallbackBase = null;
+            foreach ($fxOverrides as $fc => $fp) {
+                if (isset($fp[$p])) {
+                    $fallbackBase = ptConvertMinor((int)$fp[$p], $fc, $baseCur);
+                    break;
+                }
+            }
+            $basePrices[$p] = $fallbackBase;
+        }
     }
     $targetCurs = array_values(array_unique(array_merge(ptDisplayCurrencies(), [$planCur], array_keys($fxOverrides))));
     $curPrices = [];
     foreach ($targetCurs as $c) {
         $curPrices[$c] = [];
         foreach ($allPeriods as $p) {
-            if ($rawPrices[$p] === null) continue;
-            if ($c === $planCur) $curPrices[$c][$p] = $rawPrices[$p];
+            if ($basePrices[$p] === null) continue;
+            if ($c === $planCur && $rawPrices[$p] !== null) $curPrices[$c][$p] = $rawPrices[$p];
             elseif (isset($fxOverrides[$c][$p])) $curPrices[$c][$p] = $fxOverrides[$c][$p];
             elseif ($c === $baseCur) $curPrices[$c][$p] = (int)$basePrices[$p];
             else $curPrices[$c][$p] = ptConvertMinor((int)$basePrices[$p], $baseCur, $c);
