@@ -63,6 +63,8 @@ const PT_SETTINGS = [
     'pt_manual_bank' => '', 'pt_manual_acc' => '', 'pt_manual_name' => '', 'pt_manual_qr' => '', 'pt_rate_auto' => '1',
     'pt_fx_display' => '1', 'pt_fx_currencies' => 'VND,USD,CNY', 'pt_cny_rate' => '3500',
     'pt_fees' => '',   // 11.28: phí từng cổng {"vietqr":{"fixed":0,"pct":0}, …} (fixed theo đơn vị nhỏ nhất của tiền)
+    'pt_docs_unpaid' => '0',   // 0 = khách chưa mua gói không xem được hướng dẫn; 1 = cho phép xem tự do
+    'pt_top_alert_on' => '0', 'pt_top_alert_text' => '', 'pt_top_alert_style' => 'info', 'pt_top_alert_url' => '',   // thanh thông báo quan trọng có dấu X trên đỉnh web
     'pt_tg_start_title' => '', 'pt_tg_start_desc' => '', 'pt_tg_start_bind' => '', 'pt_tg_start_bound' => '', 'pt_tg_start_cmds' => '', 'pt_tg_start_footer' => '', 'pt_tg_help' => '',
 ];
 
@@ -1237,6 +1239,8 @@ function ptPublicCfg(): array {
         'landing' => $showLanding ? $landingPayload : null,   // 11.39 + hỗ trợ bật trên cùng tên miền chính
         'landing_preview' => $landingPayload,
         'portal_ui' => $pui ?: null,
+        'docs_unpaid' => ptCfg('pt_docs_unpaid') === '1',
+        'top_alerts' => ptTopAlertsOut(),
         'favicon' => ptAssetUrl('favicon') ?: null,
         'landing_url' => !ptIsLanding() && ptLandingHosts() && ptHost() !== '' && strtolower(preg_replace('/:\d+$/', '', (string)($_SERVER['HTTP_HOST'] ?? ''))) === ptHost() ? ptLandingUrl() : null,   // 11.40: cổng khách không có trang đăng nhập riêng → về trang giới thiệu
         'tos' => ptCfg('pt_tos'), 'copyright' => ptCfg('pt_copyright') ?: ptTitle(), 'ip_bar' => ptCfg('pt_ip_bar') !== '0', 'mail' => ptMailReady(), 'look' => ptLook(), 'logo' => ptAssetUrl('logo') ?: null, 'magic' => ptCfg('pt_magic_on') === '1' && ptMailReady(),
@@ -1250,6 +1254,7 @@ function ptPublicCfg(): array {
 function ptAccOut(array $a): array {
     $c = db()->prepare("SELECT COUNT(*) FROM pt_notifs WHERE account_id = ? AND read_at IS NULL"); $c->execute([$a['id']]);
     return ['id' => (int)$a['id'], 'email' => $a['email'], 'balance' => (int)$a['balance'], 'commission' => (int)$a['commission'], 'auto_renew' => (bool)$a['auto_renew'],
+        'has_plan' => !empty($a['plan_id']),
         'remind_expire' => (bool)$a['remind_expire'], 'remind_traffic' => (bool)$a['remind_traffic'], 'notify_login' => (bool)$a['notify_login'],
         'telegram' => $a['tg_id'] ? ($a['tg_name'] ?: 'Telegram') : null, 'google' => (bool)$a['google_sub'], 'apple' => (bool)($a['apple_sub'] ?? null), 'two_factor' => function_exists('ptHas2fa') && ptHas2fa($a), 'remind_checkin' => (bool)($a['remind_checkin'] ?? 1), 'has_password' => $a['pass_hash'] !== null,
         'created_at' => iso($a['created_at']), 'unread' => (int)$c->fetchColumn(), 'role' => $a['role'] ?? 'user', 'withdraw_lock' => (bool)($a['withdraw_lock'] ?? false), 'totp_on' => !empty($a['totp_on']), 'cashable' => min((int)$a['balance'], max(0, (int)($a['cashable'] ?? 0))),
@@ -1261,9 +1266,68 @@ function ptClients(): array {
         'flag' => $r['flag'] ?: '', 'download' => $r['download'] ?: '', 'icon' => preg_match('~^(https://|/(?!/))[^\s"\'<>]+$~i', (string)($r['icon'] ?? '')) ? (string)$r['icon'] : '',
         'sort' => (int)$r['sort'], 'show' => (bool)$r['show_client']], db()->query('SELECT * FROM pt_clients ORDER BY sort, id')->fetchAll());
 }
+/** Đảm bảo bảng pt_notices có cột img_url và top_bar kể cả khi máy chủ chưa chạy migrate thủ công */
+function ptEnsureNoticeCols(): void {
+    static $checked = false;
+    if ($checked) return;
+    $checked = true;
+    try {
+        if (!\Illuminate\Support\Facades\Schema::hasTable('pt_notices')) return;
+        \Illuminate\Support\Facades\Schema::table('pt_notices', function (\Illuminate\Database\Schema\Blueprint $t) {
+            if (!\Illuminate\Support\Facades\Schema::hasColumn('pt_notices', 'img_url')) $t->string('img_url', 500)->nullable();
+            if (!\Illuminate\Support\Facades\Schema::hasColumn('pt_notices', 'top_bar')) $t->integer('top_bar')->default(0);
+        });
+    } catch (Throwable $e) { /* */ }
+}
 function ptNoticesOut(bool $all = false): array {
-    return array_map(fn($r) => ['id' => (int)$r['id'], 'title' => $r['title'], 'body' => (string)$r['body'], 'pinned' => (bool)$r['pinned'], 'popup' => (bool)$r['popup'], 'show' => (bool)$r['show_notice'],
-        'created_at' => iso($r['created_at'])], db()->query('SELECT * FROM pt_notices' . ($all ? '' : ' WHERE show_notice = 1') . ' ORDER BY pinned DESC, id DESC LIMIT 100')->fetchAll());
+    ptEnsureNoticeCols();
+    return array_map(function ($r) {
+        $img = trim((string)($r['img_url'] ?? ''));
+        if ($img !== '' && !preg_match('~^(https?://|/(?!/))[^\s"\'<>]+$~i', $img)) $img = '';
+        return [
+            'id' => (int)$r['id'],
+            'title' => $r['title'],
+            'body' => (string)$r['body'],
+            'img_url' => $img,
+            'pinned' => (bool)$r['pinned'],
+            'popup' => (bool)$r['popup'],
+            'top_bar' => !empty($r['top_bar']),
+            'show' => (bool)$r['show_notice'],
+            'created_at' => iso($r['created_at']),
+            'updated_at' => iso($r['updated_at']),
+        ];
+    }, db()->query('SELECT * FROM pt_notices' . ($all ? '' : ' WHERE show_notice = 1') . ' ORDER BY pinned DESC, id DESC LIMIT 100')->fetchAll());
+}
+/** Danh sách thông báo khẩn có nút X ghim trên đỉnh màn hình cổng khách */
+function ptTopAlertsOut(): array {
+    $items = [];
+    if (ptCfg('pt_top_alert_on') === '1' && ($txt = trim(ptCfg('pt_top_alert_text'))) !== '') {
+        $style = ptCfg('pt_top_alert_style');
+        if (!in_array($style, ['info', 'warning', 'danger', 'primary'], true)) $style = 'info';
+        $url = trim(ptCfg('pt_top_alert_url'));
+        if ($url !== '' && !preg_match('~^(https?://|/(?!/)|#/)[^\s"\'<>]*$~i', $url)) $url = '';
+        $items[] = [
+            'key' => 'cfg_' . substr(md5($txt . '|' . $style . '|' . $url), 0, 10),
+            'text' => $txt,
+            'style' => $style,
+            'url' => $url,
+            'notice_id' => 0,
+        ];
+    }
+    foreach (ptNoticesOut(false) as $n) {
+        if (!empty($n['top_bar'])) {
+            $items[] = [
+                'key' => 'nt_' . $n['id'] . '_' . substr(md5((string)($n['updated_at'] ?: $n['title'])), 0, 8),
+                'text' => $n['title'],
+                'body' => $n['body'],
+                'created_at' => $n['created_at'],
+                'style' => 'info',
+                'url' => '',
+                'notice_id' => $n['id'],
+            ];
+        }
+    }
+    return $items;
 }
 function ptDocsOut(bool $all = false): array {
     return array_map(fn($r) => ['id' => (int)$r['id'], 'category' => $r['category'], 'title' => $r['title'], 'body' => (string)$r['body'], 'sort' => (int)$r['sort'], 'show' => (bool)$r['show_doc'],
@@ -1483,8 +1547,9 @@ function portalRoute(string $action): void {
     /* --- đã đăng nhập --- */
     case 'pt_dash':
         $a = ptRequire(); session_write_close_compat();
-        $pop = array_values(array_filter(ptNoticesOut(), fn($n) => $n['popup']));
-        out(['account' => ptAccOut($a), 'state' => ptState($a), 'notices' => array_slice(ptNoticesOut(), 0, 5), 'popup' => $pop[0] ?? null,
+        $allNotices = ptNoticesOut();
+        $pop = array_values(array_filter($allNotices, fn($n) => $n['popup']));
+        out(['account' => ptAccOut($a), 'state' => ptState($a), 'notices' => array_slice($allNotices, 0, 12), 'popup' => $pop[0] ?? null,
             'clients' => array_values(array_filter(ptClients(), fn($c) => $c['show']))]);
 
     case 'pt_live':   // 11.45: trang chủ hỏi mỗi ~15 giây — thiết bị đang online + lưu lượng (nhẹ, không kéo cả dashboard)
@@ -1738,8 +1803,11 @@ function portalRoute(string $action): void {
         out(['ok' => true]);
 
     case 'pt_docs':
-        ptRequire(); session_write_close_compat();
-        out(['docs' => ptDocsOut()]);
+        $a = ptRequire(); session_write_close_compat();
+        if (ptCfg('pt_docs_unpaid') !== '1' && empty($a['plan_id']) && ($a['role'] ?? 'user') === 'user') {
+            out(['docs' => [], 'locked' => true]);
+        }
+        out(['docs' => ptDocsOut(), 'locked' => false]);
 
     case 'pt_pass':
         $a = ptRequire(); requirePost(); ptRate('pw:' . $a['id'], 5);
@@ -1898,7 +1966,7 @@ const PT_KINDS = [
         'price_month' => 'm', 'price_quarter' => 'm', 'price_half_year' => 'm', 'price_year' => 'm', 'price_two_year' => 'm', 'price_three_year' => 'm', 'price_onetime' => 'm', 'price_reset' => 'm',
         'currency' => 's8', 'prices_fx' => 't',
         'show_plan' => 'b', 'renew' => 'b', 'sort' => 'i']],
-    'notice' => ['pt_notices', ['title' => 's160', 'body' => 't', 'pinned' => 'b', 'popup' => 'b', 'show_notice' => 'b']],
+    'notice' => ['pt_notices', ['title' => 's160', 'body' => 't', 'img_url' => 's500', 'pinned' => 'b', 'popup' => 'b', 'top_bar' => 'b', 'show_notice' => 'b']],
     'doc' => ['pt_docs', ['category' => 's60', 'title' => 's160', 'body' => 't', 'sort' => 'i', 'show_doc' => 'b']],
     'client' => ['pt_clients', ['name' => 's60', 'platforms' => 's80', 'scheme' => 't', 'flag' => 'e:,clash,singbox,base64', 'download' => 's300', 'icon' => 's300', 'sort' => 'i', 'show_client' => 'b']],
     'coupon' => ['pt_coupons', ['code' => 's40', 'name' => 's80', 'percent' => 'i', 'amount' => 'i', 'max_uses' => 'i', 'per_user' => 'i', 'plan_ids' => 's200', 'periods' => 's200',
@@ -2022,6 +2090,7 @@ function portalAdminRoute(string $action): void {
             out(['ok' => true]);
         }
         if (!isset(PT_KINDS[$kind])) fail('Loại dữ liệu không hợp lệ.');
+        if ($kind === 'notice') ptEnsureNoticeCols();
         [$table, $fields] = PT_KINDS[$kind]; $cols = []; $vals = [];
         foreach ($fields as $f => $t) {
             $v = $in[$f] ?? null;
@@ -2034,6 +2103,11 @@ function portalAdminRoute(string $action): void {
             elseif ($t === 'm') $v = $v === null || $v === '' ? null : max(0, (int)$v);
             elseif ($t === 'd') $v = !empty($v) ? fromIso((string)$v) : null;
             elseif (str_starts_with($t, 'e:')) { $opts = explode(',', substr($t, 2)); $v = in_array((string)$v, $opts, true) ? (string)$v : $opts[0]; if ($v === '') $v = null; }
+            if ($kind === 'notice' && $f === 'img_url') {
+                $uv = trim((string)$v);
+                if ($uv !== '' && !preg_match('~^(https?://|/(?!/))[^\s"\'<>]+$~i', $uv)) fail('Link ảnh thông báo phải bắt đầu bằng https:// hoặc /.');
+                $v = $uv === '' ? null : $uv;
+            }
             if ($kind === 'plan' && $f === 'currency') {
                 $uc = strtoupper(trim((string)$v));
                 if ($uc !== '' && !isset(PT_DEC[$uc])) fail('Đơn vị tiền của gói không hỗ trợ.');
@@ -2154,6 +2228,24 @@ function portalAdminRoute(string $action): void {
                 db()->prepare('UPDATE pt_sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL')->execute([lnow(), $a['id']]);
                 adminLog('portal', "đặt mật khẩu tạm cho {$a['email']}");
                 out(['ok' => true, 'password' => $pw]);
+            case 'send_mail':
+                $rawTitle = lstr('title', 160); if ($rawTitle === '') fail('Nhập tiêu đề email / thông báo.');
+                $rawBody = trim(mb_substr((string)($in['body'] ?? ''), 0, 5000));
+                $sendEmail = !array_key_exists('email', $in) || !empty($in['email']);
+                $saveInbox = !array_key_exists('inbox', $in) || !empty($in['inbox']);
+                $sendTg = !empty($in['tg']);
+                if (!$sendEmail && !$saveInbox && !$sendTg) fail('Chọn ít nhất một kênh gửi (Email, Hộp thư web hoặc Telegram).');
+                if ($sendEmail && !$saveInbox && !$sendTg && !ptMailReady()) fail('Chưa cấu hình máy chủ gửi email (SMTP / Mail API) trong mục Cài đặt hệ thống → Email & thông báo.');
+                $pTitle = strtr($rawTitle, ['{email}' => $a['email'], '{id}' => (string)$a['id'], '{title}' => ptTitle()]);
+                $pBody = strtr($rawBody, ['{email}' => $a['email'], '{id}' => (string)$a['id'], '{title}' => ptTitle(), '{url}' => ptUrl()]);
+                if ($saveInbox) {
+                    ptNotify($a, 'system', $pTitle, $pBody, $sendEmail, $sendTg);
+                } else {
+                    if ($sendEmail) { [$sub, $txt] = ptTpl('notify', ['title' => $pTitle, 'body' => $pBody, 'link' => ptUrl(), 'email' => $a['email']]); ptMail($a['email'], $sub, $txt, ['button' => ['Mở bảng điều khiển', ptUrl()], 'heading' => $pTitle]); }
+                    if ($sendTg) { ptTg($a['tg_id'] ?? null, $pTitle . ($pBody !== '' ? "\n\n" . $pBody : '')); ptImUser($a, $pTitle . ($pBody !== '' ? "\n\n" . $pBody : '')); }
+                }
+                adminLog('portal', "gửi email/thông báo riêng tới {$a['email']}: $pTitle");
+                out(['ok' => true, 'mail_ready' => ptMailReady()]);
             case 'delete': ptCommCancel((int)$a['id']); ptDeleteAccount($a); adminLog('portal', "xoá khách {$a['email']}"); out(['ok' => true]);
             default: fail('Thao tác không hợp lệ.');
         }
@@ -2301,15 +2393,76 @@ function portalAdminRoute(string $action): void {
         out(['ok' => true]);
 
     case 'admin_pt_broadcast':
-        requirePost(); $title = lstr('title', 160); $body = trim(mb_substr((string)(input()['body'] ?? ''), 0, 5000));
-        if ($title === '') fail('Nhập tiêu đề.');
-        $email = !empty(input()['email']); $tg = !empty(input()['tg']);
-        $rows = db()->query("SELECT * FROM pt_accounts WHERE status = 'active'")->fetchAll();
-        $GLOBALS['PT_MAIL_QUEUE'] = 'send_email_mass';   // như Xboard: email gửi hàng loạt đi hàng đợi riêng, không chặn email OTP
-        try { foreach ($rows as $a) ptNotify($a, 'system', $title, $body, $email, $tg); } finally { unset($GLOBALS['PT_MAIL_QUEUE']); }
-        if (!empty(input()['notice'])) db()->prepare('INSERT INTO pt_notices (title, body, created_at, updated_at) VALUES (?,?,?,?)')->execute([$title, $body, lnow(), lnow()]);
-        adminLog('portal', "gửi thông báo hệ thống tới " . count($rows) . " khách: $title");
-        out(['ok' => true, 'sent' => count($rows)]);
+        requirePost(); $in = input();
+        $rawTitle = lstr('title', 160); $rawBody = trim(mb_substr((string)($in['body'] ?? ''), 0, 5000));
+        if ($rawTitle === '') fail('Nhập tiêu đề.');
+        $email = !empty($in['email']); $tg = !empty($in['tg']);
+        $inbox = !array_key_exists('inbox', $in) || !empty($in['inbox']);
+        $postNotice = !empty($in['notice']); $postTopBar = !empty($in['top_bar']);
+        if (!$email && !$tg && !$inbox && !$postNotice && !$postTopBar) fail('Chọn ít nhất một kênh gửi (Email, Hộp thư web, Telegram hoặc Đăng bảng tin).');
+        if ($email && !$tg && !$inbox && !$postNotice && !$postTopBar && !ptMailReady()) {
+            fail('Chưa cấu hình máy chủ gửi email (SMTP / Mail API) trong mục Cài đặt hệ thống → Email & thông báo.');
+        }
+        $target = (string)($in['target'] ?? 'all');
+        $rows = []; $rawEmailsOnly = [];
+        if ($target === 'single') {
+            $emList = array_values(array_unique(array_filter(array_map(fn($x) => ptEmailNorm(trim($x)), preg_split('/[\s,;]+/', (string)($in['emails'] ?? ''))))));
+            if (!$emList) fail('Nhập ít nhất một địa chỉ email khách hàng cần gửi.');
+            if (count($emList) > 500) fail('Tối đa 500 email cụ thể mỗi lần.');
+            foreach ($emList as $em) {
+                if (!filter_var($em, FILTER_VALIDATE_EMAIL)) fail("Địa chỉ email không hợp lệ: $em");
+                if ($acc = ptAccByEmail($em)) $rows[] = $acc;
+                else $rawEmailsOnly[] = $em;
+            }
+            if (!$rows && !$email) fail('Email này chưa đăng ký tài khoản trên web — hãy bật kênh "Email" để gửi trực tiếp qua hộp thư.');
+        } elseif ($target === 'valid') {
+            $st = db()->prepare("SELECT a.* FROM pt_accounts a JOIN px_users u ON u.id = a.px_user_id WHERE a.status = 'active' AND a.plan_id IS NOT NULL AND u.enabled = 1 AND (u.expired_at IS NULL OR u.expired_at > ?)");
+            $st->execute([lnow()]); $rows = $st->fetchAll();
+        } elseif ($target === 'expired') {
+            $st = db()->prepare("SELECT a.* FROM pt_accounts a JOIN px_users u ON u.id = a.px_user_id WHERE a.status = 'active' AND a.plan_id IS NOT NULL AND u.expired_at IS NOT NULL AND u.expired_at <= ?");
+            $st->execute([lnow()]); $rows = $st->fetchAll();
+        } elseif ($target === 'unpaid') {
+            $rows = db()->query("SELECT * FROM pt_accounts WHERE status = 'active' AND plan_id IS NULL")->fetchAll();
+        } elseif ($target === 'plan') {
+            $pid = (int)($in['plan_id'] ?? 0); if ($pid <= 0) fail('Chọn gói dịch vụ cần gửi.');
+            $st = db()->prepare("SELECT * FROM pt_accounts WHERE status = 'active' AND plan_id = ?");
+            $st->execute([$pid]); $rows = $st->fetchAll();
+        } else {
+            $rows = db()->query("SELECT * FROM pt_accounts WHERE status = 'active'")->fetchAll();
+        }
+        $sentCount = 0;
+        if ($email || $tg || $inbox) {
+            $GLOBALS['PT_MAIL_QUEUE'] = count($rows) + count($rawEmailsOnly) > 1 ? 'send_email_mass' : '';   // gửi lẻ 1 người đi hàng đợi ưu tiên ngay; hàng loạt đi hàng đợi nền
+            try {
+                foreach ($rows as $a) {
+                    $pTitle = strtr($rawTitle, ['{email}' => $a['email'], '{id}' => (string)$a['id'], '{title}' => ptTitle()]);
+                    $pBody = strtr($rawBody, ['{email}' => $a['email'], '{id}' => (string)$a['id'], '{title}' => ptTitle(), '{url}' => ptUrl()]);
+                    if ($inbox) {
+                        ptNotify($a, 'system', $pTitle, $pBody, $email, $tg);
+                    } else {
+                        if ($email) { [$sub, $txt] = ptTpl('notify', ['title' => $pTitle, 'body' => $pBody, 'link' => ptUrl(), 'email' => $a['email']]); ptMail($a['email'], $sub, $txt, ['button' => ['Mở bảng điều khiển', ptUrl()], 'heading' => $pTitle]); }
+                        if ($tg) { ptTg($a['tg_id'] ?? null, $pTitle . ($pBody !== '' ? "\n\n" . $pBody : '')); ptImUser($a, $pTitle . ($pBody !== '' ? "\n\n" . $pBody : '')); }
+                    }
+                    $sentCount++;
+                }
+                if ($email) {
+                    foreach ($rawEmailsOnly as $em) {
+                        $pTitle = strtr($rawTitle, ['{email}' => $em, '{id}' => '', '{title}' => ptTitle()]);
+                        $pBody = strtr($rawBody, ['{email}' => $em, '{id}' => '', '{title}' => ptTitle(), '{url}' => ptUrl()]);
+                        [$sub, $txt] = ptTpl('notify', ['title' => $pTitle, 'body' => $pBody, 'link' => ptUrl(), 'email' => $em]);
+                        ptMail($em, $sub, $txt, ['button' => ['Mở trang chủ', ptUrl()], 'heading' => $pTitle]);
+                        $sentCount++;
+                    }
+                }
+            } finally { unset($GLOBALS['PT_MAIL_QUEUE']); }
+        }
+        if ($postNotice || $postTopBar) {
+            ptEnsureNoticeCols();
+            db()->prepare('INSERT INTO pt_notices (title, body, pinned, popup, top_bar, show_notice, created_at, updated_at) VALUES (?,?,?,?,?,1,?,?)')
+                ->execute([$rawTitle, $rawBody, $postTopBar ? 1 : 0, 0, $postTopBar ? 1 : 0, lnow(), lnow()]);
+        }
+        adminLog('portal', "gửi email/thông báo ($target) tới $sentCount người nhận: $rawTitle");
+        out(['ok' => true, 'sent' => $sentCount, 'mail_ready' => ptMailReady()]);
 
     case 'admin_pt_ai_reply': case 'admin_pt_ai_doc': case 'admin_pt_ai_test': ptAiAction($action);   // 2.6.0
     case 'admin_pt_jp_keygen':   // 2.7.0

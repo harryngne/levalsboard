@@ -144,13 +144,28 @@ function ptUsersAdminRoute(string $action, string $me): void {
                     $n++; break;
                 case 'reset_traffic': if ($a['px_user_id']) { pxResetTraffic((int)$a['px_user_id'], 'manual', $me); $n++; } break;
                 case 'mail':
-                    $title = lstr('title', 160); if ($title === '') fail('Nhập tiêu đề.');
-                    ptNotify($a, 'system', $title, trim(mb_substr((string)($in['body'] ?? ''), 0, 5000)), !empty($in['email']), !empty($in['tg'])); $n++; break;
+                    $rawTitle = lstr('title', 160); if ($rawTitle === '') fail('Nhập tiêu đề.');
+                    $rawBody = trim(mb_substr((string)($in['body'] ?? ''), 0, 5000));
+                    $sendEmail = !empty($in['email']); $sendTg = !empty($in['tg']);
+                    $saveInbox = !array_key_exists('inbox', $in) || !empty($in['inbox']);
+                    if ($sendEmail && !$saveInbox && !$sendTg && !ptMailReady()) fail('Chưa cấu hình máy chủ gửi email (SMTP / Mail API) trong mục Cài đặt hệ thống → Email & thông báo.');
+                    $pTitle = strtr($rawTitle, ['{email}' => $a['email'], '{id}' => (string)$a['id'], '{title}' => ptTitle()]);
+                    $pBody = strtr($rawBody, ['{email}' => $a['email'], '{id}' => (string)$a['id'], '{title}' => ptTitle(), '{url}' => ptUrl()]);
+                    $GLOBALS['PT_MAIL_QUEUE'] = 'send_email_mass';
+                    try {
+                        if ($saveInbox) {
+                            ptNotify($a, 'system', $pTitle, $pBody, $sendEmail, $sendTg);
+                        } else {
+                            if ($sendEmail) { [$sub, $txt] = ptTpl('notify', ['title' => $pTitle, 'body' => $pBody, 'link' => ptUrl(), 'email' => $a['email']]); ptMail($a['email'], $sub, $txt, ['button' => ['Mở bảng điều khiển', ptUrl()], 'heading' => $pTitle]); }
+                            if ($sendTg) { ptTg($a['tg_id'] ?? null, $pTitle . ($pBody !== '' ? "\n\n" . $pBody : '')); ptImUser($a, $pTitle . ($pBody !== '' ? "\n\n" . $pBody : '')); }
+                        }
+                    } finally { unset($GLOBALS['PT_MAIL_QUEUE']); }
+                    $n++; break;
                 default: fail('Thao tác không hợp lệ.');
             }
         }
         adminLog('portal', "hàng loạt $op: $n khách");
-        out(['ok' => true, 'count' => $n]);
+        out(['ok' => true, 'count' => $n, 'mail_ready' => ptMailReady()]);
     }
 }
 

@@ -14,8 +14,10 @@ use Illuminate\Database\Eloquent\Model;
  * @property int         $id
  * @property string      $title
  * @property string|null $body
+ * @property string|null $img_url
  * @property bool        $pinned
  * @property bool        $popup
+ * @property bool        $top_bar
  * @property bool        $show_notice
  * @property string      $created_at
  * @property string      $updated_at
@@ -36,6 +38,7 @@ class PtNotice extends Model
     protected $casts = [
         'pinned' => 'boolean',
         'popup' => 'boolean',
+        'top_bar' => 'boolean',
         'show_notice' => 'boolean',
     ];
 

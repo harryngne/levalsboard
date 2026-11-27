@@ -52,14 +52,20 @@ class ThemeService
     /** Các kiểu thẻ chính đầu trang tổng quan hợp lệ */
     public const ALLOWED_HERO_STYLES = ['gradient', 'glass', 'minimal', 'card', 'banner'];
 
-    /** Thứ tự chuẩn mặc định của 6 khu vực trên trang Tổng quan khách hàng */
+    /** Thứ tự chuẩn mặc định của 6 khu vực trên trang Tổng quan khách hàng (ưu tiên Thông báo trên đầu) */
     public const DEFAULT_DASHBOARD_ORDER = [
+        'notices',
         'welcome',
         'custom_blocks',
         'hero_status',
         'quick_import',
         'rewards',
-        'notices',
+    ];
+
+    /** Thứ tự mặc định cũ trước v2.18.5 — tự động nâng cấp đưa notices lên đầu nếu chưa bị tuỳ chỉnh riêng */
+    private const LEGACY_DEFAULT_ORDERS = [
+        ['welcome', 'custom_blocks', 'hero_status', 'quick_import', 'rewards', 'notices'],
+        ['welcome', 'hero_status', 'custom_blocks', 'rewards', 'quick_import', 'notices'],
     ];
 
     /** Vị trí hiển thị hợp lệ của khối tuỳ chỉnh trên Dashboard */
@@ -310,6 +316,9 @@ class ThemeService
             if (!in_array($reqSec, $dashboardOrder, true)) {
                 $dashboardOrder[] = $reqSec;
             }
+        }
+        if (in_array($dashboardOrder, self::LEGACY_DEFAULT_ORDERS, true)) {
+            $dashboardOrder = self::DEFAULT_DASHBOARD_ORDER;
         }
 
         // Chuẩn hoá danh sách khối tuỳ chỉnh cho Dashboard khách hàng (tối đa 12 khối)
