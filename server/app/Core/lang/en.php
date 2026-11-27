@@ -754,4 +754,5 @@ return [
     'Tỷ giá CNY phải lớn hơn 0.' => 'CNY exchange rate must be greater than 0.',
     'Đơn vị tiền của gói không hỗ trợ.' => 'Unsupported plan currency.',
     'Bảng giá đa tiền tệ không hợp lệ.' => 'Invalid multi-currency price table.',
+    'Gói này không cho gia hạn — hãy đợi dùng hết lưu lượng rồi mua lại.' => 'This plan cannot be renewed early — please wait until your data runs out before purchasing again.',
 ];

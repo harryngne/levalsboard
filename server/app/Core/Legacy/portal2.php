@@ -137,7 +137,7 @@ function ptPortalHtml(string $html, string $origin): string {
             ['@type' => 'WebSite', '@id' => $root . '#web', 'name' => $name, 'url' => $root, 'inLanguage' => 'vi', 'publisher' => ['@id' => $root . '#org']] + ($desc !== '' ? ['description' => $desc] : []),
         ];
         $dec = PT_DEC[ptCur()];
-        $pn = ['month' => 'tháng', 'quarter' => '3 tháng', 'half_year' => '6 tháng', 'year' => 'năm', 'two_year' => '2 năm', 'three_year' => '3 năm', 'onetime' => 'vĩnh viễn'];
+        $pn = ['month' => 'tháng', 'quarter' => '3 tháng', 'half_year' => '6 tháng', 'year' => 'năm', 'two_year' => '2 năm', 'three_year' => '3 năm', 'onetime' => 'mua một lần'];
         $plansHtml = '';
         foreach ($L['plans'] as $p) {
             $offers = [];
@@ -171,18 +171,20 @@ function ptPortalHtml(string $html, string $origin): string {
 }
 
 /* ---------- Lịch đặt lại lưu lượng (theo reset_traffic_method của Xboard) ----------
- * first = ngày 1 hằng tháng · purchase = hằng tháng vào ngày hết hạn (gói vĩnh viễn: ngày mua) · none = không đặt lại
+ * first = ngày 1 hằng tháng · purchase = hằng tháng vào ngày hết hạn · none = không đặt lại
  * year_first = 1/1 hằng năm · year_purchase = hằng năm vào ngày/tháng hết hạn · default = theo cài đặt chung pt_reset_default
+ * Gói mua một lần ($exp === null): không có ngày hết hạn, không đặt lại định kỳ ([0, 0]).
  * Trả [reset_day, reset_month] (reset_month = 0 → hằng tháng). Ngày > 28 dồn về 28 để tháng nào cũng có. */
 function ptResetSched(array $plan, ?string $exp): array {
+    if ($exp === null || $exp === '') return [0, 0];
     $m = $plan['reset_method'] ?? 'purchase'; if ($m === 'default') $m = ptCfg('pt_reset_default') ?: 'purchase';
-    $t = $exp ? strtotime($exp . ' UTC') : time();
+    $t = strtotime($exp . ' UTC');
     return match ($m) { 'first' => [1, 0], 'none' => [0, 0], 'year_first' => [1, 1], 'year_purchase' => [min(28, (int)gmdate('j', $t)), (int)gmdate('n', $t)], default => [min(28, (int)gmdate('j', $t)), 0] };
 }
 /** Admin đổi cách đặt lại của gói → áp ngay cho khách đang dùng gói */
 function ptPlanResched(int $planId): void {
     $p = ptPlan($planId); if (!$p) return;
-    $s = db()->prepare('SELECT u.id, u.expired_at FROM pt_accounts a JOIN px_users u ON u.id = a.px_user_id WHERE a.plan_id = ? AND a.last_period IS NOT NULL AND a.last_period <> \'onetime\''); $s->execute([$planId]);
+    $s = db()->prepare('SELECT u.id, u.expired_at FROM pt_accounts a JOIN px_users u ON u.id = a.px_user_id WHERE a.plan_id = ? AND a.last_period IS NOT NULL AND a.last_period <> \'onetime\' AND u.expired_at IS NOT NULL'); $s->execute([$planId]);
     foreach ($s->fetchAll() as $r) { [$d, $m] = ptResetSched($p, $r['expired_at']); db()->prepare('UPDATE px_users SET reset_day = ?, reset_month = ? WHERE id = ?')->execute([$d, $m, $r['id']]); }
 }
 
@@ -521,7 +523,7 @@ function ptRedeem(array $a, string $code): string {
                 db()->prepare('DELETE FROM pt_gift_uses WHERE gift_id = ? AND account_id = ?')->execute([$g['id'], $a['id']]);
                 throw $e;
             }
-            return 'Đã kích hoạt ' . $p['name'] . ' (' . (['month' => '1 tháng', 'quarter' => '3 tháng', 'half_year' => '6 tháng', 'year' => '1 năm', 'two_year' => '2 năm', 'three_year' => '3 năm', 'onetime' => 'vĩnh viễn'][$g['period']] ?? $g['period']) . ').';
+            return 'Đã kích hoạt ' . $p['name'] . ' (' . (['month' => '1 tháng', 'quarter' => '3 tháng', 'half_year' => '6 tháng', 'year' => '1 năm', 'two_year' => '2 năm', 'three_year' => '3 năm', 'onetime' => 'mua một lần'][$g['period']] ?? $g['period']) . ').';
     }
     fail('Mã không hợp lệ.');
 }
@@ -706,7 +708,7 @@ function ptPaypalToken(): string {
 }
 /** 11.41 · Tên hàng hiện ở trang thanh toán của cổng (PayPal…): "Gói Pro — 1 tháng" khi nạp để mua gói, không thì "Nạp ví <tên web>" */
 function ptPayItemName(array $t): array {
-    $per = ['month' => '1 tháng', 'quarter' => '3 tháng', 'half_year' => '6 tháng', 'year' => '1 năm', 'two_year' => '2 năm', 'three_year' => '3 năm', 'onetime' => 'vĩnh viễn', 'reset' => 'mua lại lưu lượng', 'addon' => 'thêm dung lượng'];
+    $per = ['month' => '1 tháng', 'quarter' => '3 tháng', 'half_year' => '6 tháng', 'year' => '1 năm', 'two_year' => '2 năm', 'three_year' => '3 năm', 'onetime' => 'mua một lần', 'reset' => 'mua lại lưu lượng', 'addon' => 'thêm dung lượng'];
     $then = $t['then_buy'] ? json_decode((string)$t['then_buy'], true) : null;
     if (is_array($then) && !empty($then['plan_id']) && ($p = ptPlan((int)$then['plan_id']))) {
         $name = $p['name'] . ' — ' . ($per[(string)($then['period'] ?? '')] ?? (string)($then['period'] ?? ''));

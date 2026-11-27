@@ -505,6 +505,8 @@ function ptQuote(array $a, array $plan, string $period, string $coupon = '', boo
     if ($priceOverride !== null) $price = max(0, $priceOverride);   // 11.33: admin gán gói với tổng tiền tự đặt (như Xboard order/assign)
     if ($price === null) fail('Gói này không bán theo chu kỳ đã chọn.');
     $u = ptPx($a); $active = ptActive($u) && $a['plan_id'];
+    $wasOnetime = $active && (($a['last_period'] ?? '') === 'onetime' || !$u['expired_at']);
+    $onetimeExhausted = $wasOnetime && $u['transfer_enable'] > 0 && ($u['u'] + $u['d']) >= $u['transfer_enable'];
     $credit = 0;
     if ($period === 'reset') {
         if (!$active || (int)$a['plan_id'] !== $plan['id']) fail('Chỉ mua lại lưu lượng cho gói đang dùng.');
@@ -513,13 +515,20 @@ function ptQuote(array $a, array $plan, string $period, string $coupon = '', boo
         if (!$active || (int)$a['plan_id'] !== $plan['id']) fail('Chỉ mua thêm dung lượng cho gói đang dùng.');
         if ($u['transfer_enable'] <= 0) fail('Gói của bạn đã không giới hạn lưu lượng.');
         $kind = 'addon';
-    } elseif (!$active) $kind = 'new';
-    elseif ((int)$a['plan_id'] === $plan['id']) {
+    } elseif (!$active) {
+        $kind = 'new';
+    } elseif ($period === 'onetime' && $wasOnetime) {
+        // Gói mua một lần mua lặp lại (cùng gói hoặc gói mua một lần khác): cộng dồn dung lượng còn lại, không khấu trừ tiền thừa
+        if ((int)$a['plan_id'] === $plan['id'] && !$plan['renew'] && !$onetimeExhausted) {
+            fail('Gói này không cho gia hạn — hãy đợi dùng hết lưu lượng rồi mua lại.');
+        }
+        $kind = ((int)$a['plan_id'] === $plan['id']) ? 'renew' : 'change';
+    } elseif ((int)$a['plan_id'] === $plan['id'] && $period !== 'onetime' && !$wasOnetime) {
         if (!$plan['renew']) fail('Gói này không cho gia hạn — hãy đợi hết hạn rồi mua lại.');
         $kind = 'renew';
     } else {
         $kind = 'change';
-        // giá trị còn lại của gói cũ theo thời gian (gói vĩnh viễn: theo lưu lượng còn lại)
+        // giá trị còn lại của gói cũ theo thời gian (gói mua một lần: theo tỷ lệ lưu lượng còn lại khi đổi sang gói theo tháng)
         $paid = (int)$a['last_paid'];
         if ($paid > 0 && $u) {
             if ($u['expired_at'] && $a['period_start']) {
@@ -529,7 +538,7 @@ function ptQuote(array $a, array $plan, string $period, string $coupon = '', boo
             $credit = max(0, min($paid, $credit));
         }
     }
-    if (in_array($kind, ['new', 'change'], true) && $plan['capacity'] > 0) {
+    if (in_array($kind, ['new', 'change'], true) && $plan['capacity'] > 0 && (int)$a['plan_id'] !== $plan['id']) {
         $c = db()->prepare('SELECT COUNT(*) FROM pt_accounts a JOIN px_users u ON u.id = a.px_user_id WHERE a.plan_id = ? AND (u.expired_at IS NULL OR u.expired_at > ?)'); $c->execute([$plan['id'], lnow()]);
         if ((int)$c->fetchColumn() >= $plan['capacity']) fail('Gói này đã bán hết chỗ.');
     }
@@ -566,30 +575,49 @@ function ptBuy(int $accId, int $planId, string $period, string $via = 'user', ?s
         $u = ptPxEnsure($a);
         $now = lnow(); $gb = (int)round($plan['transfer_gb'] * 1073741824); $months = PT_PERIODS[$period] ?? 0;
         $tcpLim = (int)($plan['tcp_limit'] ?? 0);
-        switch ($q['kind']) {
-            case 'new': case 'change':
-                pxResetLog((int)$u['id'], 'purchase', 'khách mua gói');
-                $newExp = $months ? ptAddMonths(null, $months) : null;
-                [$resetDay, $resetMonth] = $period === 'onetime' ? [0, 0] : ptResetSched($plan, $newExp);
-                $pdo->prepare('UPDATE px_users SET group_id = ?, transfer_enable = ?, u = 0, d = 0, expired_at = ?, speed_limit = ?, device_limit = ?, tcp_limit = ?, reset_day = ?, reset_month = ?, addon = 0, enabled = 1, last_reset_at = ?, updated_at = ? WHERE id = ?')
-                    ->execute([$plan['group_id'], $gb, $newExp, $plan['speed_limit'], $plan['device_limit'], $tcpLim, $resetDay, $resetMonth, $now, $now, $u['id']]);
-                $pdo->prepare('UPDATE pt_accounts SET plan_id = ?, last_period = ?, last_paid = ?, period_start = ? WHERE id = ?')->execute([$plan['id'], $period, $q['price'], $now, $a['id']]);
-                break;
-            case 'renew':
-                if ($period === 'onetime') $pdo->prepare('UPDATE px_users SET transfer_enable = transfer_enable + ?, updated_at = ? WHERE id = ?')->execute([$gb, $now, $u['id']]);
-                else { $newExp = ptAddMonths($u['expired_at'], $months); [$rd, $rm] = ptResetSched($plan, $newExp);
+        if ($period === 'onetime') {
+            // Logic gói mua một lần: không có ngày hết hạn, hiệu lực đến khi hết dung lượng; mua nhiều lần tự cộng dồn dung lượng
+            $wasOnetime = $a['plan_id'] && (($a['last_period'] ?? '') === 'onetime' || !$u['expired_at']);
+            $usedBytes = (int)$u['u'] + (int)$u['d'];
+            $oldTotal = (int)$u['transfer_enable'];
+            $hasRemainData = $wasOnetime && $oldTotal > 0 && $usedBytes < $oldTotal;
+            if ($hasRemainData) {
+                $pdo->prepare('UPDATE px_users SET group_id = ?, transfer_enable = transfer_enable + ?, expired_at = NULL, speed_limit = ?, device_limit = ?, tcp_limit = ?, reset_day = 0, reset_month = 0, enabled = 1, updated_at = ? WHERE id = ?')
+                    ->execute([$plan['group_id'], $gb, $plan['speed_limit'], $plan['device_limit'], $tcpLim, $now, $u['id']]);
+                $pdo->prepare('UPDATE pt_accounts SET plan_id = ?, last_period = ?, last_paid = last_paid + ? WHERE id = ?')
+                    ->execute([$plan['id'], 'onetime', $q['price'], $a['id']]);
+            } else {
+                pxResetLog((int)$u['id'], 'purchase', 'khách mua gói một lần');
+                $pdo->prepare('UPDATE px_users SET group_id = ?, transfer_enable = ?, u = 0, d = 0, expired_at = NULL, speed_limit = ?, device_limit = ?, tcp_limit = ?, reset_day = 0, reset_month = 0, addon = 0, enabled = 1, last_reset_at = ?, updated_at = ? WHERE id = ?')
+                    ->execute([$plan['group_id'], $gb, $plan['speed_limit'], $plan['device_limit'], $tcpLim, $now, $now, $u['id']]);
+                $pdo->prepare('UPDATE pt_accounts SET plan_id = ?, last_period = ?, last_paid = ?, period_start = ? WHERE id = ?')
+                    ->execute([$plan['id'], 'onetime', $q['price'], $now, $a['id']]);
+            }
+        } else {
+            switch ($q['kind']) {
+                case 'new': case 'change':
+                    pxResetLog((int)$u['id'], 'purchase', 'khách mua gói');
+                    $newExp = $months ? ptAddMonths(null, $months) : null;
+                    [$resetDay, $resetMonth] = ptResetSched($plan, $newExp);
+                    $pdo->prepare('UPDATE px_users SET group_id = ?, transfer_enable = ?, u = 0, d = 0, expired_at = ?, speed_limit = ?, device_limit = ?, tcp_limit = ?, reset_day = ?, reset_month = ?, addon = 0, enabled = 1, last_reset_at = ?, updated_at = ? WHERE id = ?')
+                        ->execute([$plan['group_id'], $gb, $newExp, $plan['speed_limit'], $plan['device_limit'], $tcpLim, $resetDay, $resetMonth, $now, $now, $u['id']]);
+                    $pdo->prepare('UPDATE pt_accounts SET plan_id = ?, last_period = ?, last_paid = ?, period_start = ? WHERE id = ?')->execute([$plan['id'], $period, $q['price'], $now, $a['id']]);
+                    break;
+                case 'renew':
+                    $newExp = ptAddMonths($u['expired_at'], $months); [$rd, $rm] = ptResetSched($plan, $newExp);
                     $pdo->prepare('UPDATE px_users SET expired_at = ?, group_id = ?, speed_limit = ?, device_limit = ?, tcp_limit = ?, transfer_enable = ? + addon, reset_day = ?, reset_month = ?, updated_at = ? WHERE id = ?')
-                    ->execute([$newExp, $plan['group_id'], $plan['speed_limit'], $plan['device_limit'], $tcpLim, $gb, $rd, $rm, $now, $u['id']]); }
-                $pdo->prepare('UPDATE pt_accounts SET last_period = ?, last_paid = last_paid + ? WHERE id = ?')->execute([$period, $q['price'], $a['id']]);
-                break;
-            case 'reset':
-                pxResetLog((int)$u['id'], 'purchase', 'khách mua gói đặt lại lưu lượng');
-                $pdo->prepare('UPDATE px_users SET u = 0, d = 0, updated_at = ? WHERE id = ?')->execute([$now, $u['id']]);
-                break;
-            case 'addon':
-                $add = (int)round($q['addon_gb'] * 1073741824);
-                $pdo->prepare('UPDATE px_users SET transfer_enable = transfer_enable + ?, addon = addon + ?, updated_at = ? WHERE id = ?')->execute([$add, $add, $now, $u['id']]);
-                break;
+                        ->execute([$newExp, $plan['group_id'], $plan['speed_limit'], $plan['device_limit'], $tcpLim, $gb, $rd, $rm, $now, $u['id']]);
+                    $pdo->prepare('UPDATE pt_accounts SET last_period = ?, last_paid = last_paid + ? WHERE id = ?')->execute([$period, $q['price'], $a['id']]);
+                    break;
+                case 'reset':
+                    pxResetLog((int)$u['id'], 'purchase', 'khách mua gói đặt lại lưu lượng');
+                    $pdo->prepare('UPDATE px_users SET u = 0, d = 0, updated_at = ? WHERE id = ?')->execute([$now, $u['id']]);
+                    break;
+                case 'addon':
+                    $add = (int)round($q['addon_gb'] * 1073741824);
+                    $pdo->prepare('UPDATE px_users SET transfer_enable = transfer_enable + ?, addon = addon + ?, updated_at = ? WHERE id = ?')->execute([$add, $add, $now, $u['id']]);
+                    break;
+            }
         }
         $no = gmdate('ymdHis') . ptRand(6, '0123456789');
         $pdo->prepare('INSERT INTO pt_orders (trade_no, account_id, plan_id, plan_name, period, kind, price, credit, paid, discount, coupon, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
@@ -2075,7 +2103,7 @@ function portalAdminRoute(string $action): void {
                     db()->prepare('UPDATE px_users SET group_id = ?, transfer_enable = ?, expired_at = ?, speed_limit = ?, device_limit = ?, tcp_limit = ?, enabled = 1, reset_day = ?, updated_at = ? WHERE id = ?')
                         ->execute([$p['group_id'], (int)round($gb * 1073741824), $exp, $p['speed_limit'], $p['device_limit'], (int)($p['tcp_limit'] ?? 0), ptResetSched($p, $exp)[0], lnow(), $u['id']]);
                     db()->prepare('UPDATE px_users SET reset_month = ?, addon = 0 WHERE id = ?')->execute([ptResetSched($p, $exp)[1], $u['id']]);
-                    db()->prepare('UPDATE pt_accounts SET plan_id = ?, last_paid = 0, period_start = ? WHERE id = ?')->execute([$p['id'], lnow(), $a['id']]);
+                    db()->prepare('UPDATE pt_accounts SET plan_id = ?, last_period = ?, last_paid = 0, period_start = ? WHERE id = ?')->execute([$p['id'], $exp ? ($a['last_period'] && $a['last_period'] !== 'onetime' ? $a['last_period'] : 'month') : 'onetime', lnow(), $a['id']]);
                 }
                 adminLog('portal', "đặt gói cho {$a['email']}: " . ($p['name'] ?? 'không có'));
                 break;
@@ -2186,7 +2214,7 @@ function portalAdminRoute(string $action): void {
                 $u = ptPxEnsure($a);
                 db()->prepare('UPDATE px_users SET group_id = ?, transfer_enable = ?, expired_at = ?, speed_limit = ?, device_limit = ?, tcp_limit = ?, enabled = 1, reset_day = ?, reset_month = ?, updated_at = ? WHERE id = ?')
                     ->execute([$plan['group_id'], (int)round($plan['transfer_gb'] * 1073741824), $exp, $plan['speed_limit'], $plan['device_limit'], (int)($plan['tcp_limit'] ?? 0), ptResetSched($plan, $exp)[0], ptResetSched($plan, $exp)[1], lnow(), $u['id']]);
-                db()->prepare('UPDATE pt_accounts SET plan_id = ?, last_paid = 0, period_start = ? WHERE id = ?')->execute([$plan['id'], lnow(), $a['id']]);
+                db()->prepare('UPDATE pt_accounts SET plan_id = ?, last_period = ?, last_paid = 0, period_start = ? WHERE id = ?')->execute([$plan['id'], $exp ? 'month' : 'onetime', lnow(), $a['id']]);
             }
             $out[] = ['email' => $email, 'password' => $p];
         }

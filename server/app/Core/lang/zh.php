@@ -754,4 +754,5 @@ return [
     'Tỷ giá CNY phải lớn hơn 0.' => '人民币汇率必须大于 0。',
     'Đơn vị tiền của gói không hỗ trợ.' => '不支持该套餐计价货币。',
     'Bảng giá đa tiền tệ không hợp lệ.' => '多币种价格表格式无效。',
+    'Gói này không cho gia hạn — hãy đợi dùng hết lưu lượng rồi mua lại.' => '该套餐不支持提前续费，请等待流量用尽后再重新购买。',
 ];
