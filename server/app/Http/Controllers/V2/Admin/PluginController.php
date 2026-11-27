@@ -42,6 +42,7 @@ class PluginController extends Controller
 
         $types = [
             ['id' => 'feature', 'label' => 'Tính năng'],
+            ['id' => 'theme', 'label' => 'Giao diện'],
             ['id' => 'payment', 'label' => 'Thanh toán'],
             ['id' => 'notify', 'label' => 'Thông báo'],
             ['id' => 'auth', 'label' => 'Bảo mật'],

@@ -1,0 +1,320 @@
+{
+    "code": "sakura_glass",
+    "name": "Sakura Frosted Glass",
+    "version": "1.2.0",
+    "author": "Levals Studio",
+    "description": "Thiết kế kính mờ bo tròn lấy cảm hứng từ sắc hoa anh đào (#f43f5e) và ánh tím cực quang (#a855f7), tích hợp thanh điều hướng nổi Floating Dock tinh tế và phông Be Vietnam Pro mềm mại.",
+    "mode": "preset",
+    "targets": [
+        "portal",
+        "landing"
+    ],
+    "preview_colors": [
+        "#f43f5e",
+        "#a855f7",
+        "#1f1629"
+    ],
+    "screenshot": "preview.svg",
+    "configs": [
+        {
+            "name": "primary_color",
+            "field_name": "primary_color",
+            "label": "Màu hồng Sakura chính (#RRGGBB)",
+            "type": "color",
+            "field_type": "input",
+            "default": "#f43f5e",
+            "default_value": "#f43f5e"
+        },
+        {
+            "name": "secondary_color",
+            "field_name": "secondary_color",
+            "label": "Màu tím cực quang phụ (#RRGGBB)",
+            "type": "color",
+            "field_type": "input",
+            "default": "#a855f7",
+            "default_value": "#a855f7"
+        },
+        {
+            "name": "default_mode",
+            "field_name": "default_mode",
+            "label": "Chế độ sáng / tối mặc định",
+            "type": "select",
+            "field_type": "select",
+            "default": "auto",
+            "default_value": "auto",
+            "select_options": {
+                "auto": "Tự động theo thiết bị",
+                "light": "Sáng trong trẻo (Sakura Day)",
+                "dark": "Tối huyền ảo (Sakura Night)"
+            }
+        },
+        {
+            "name": "nav_layout",
+            "field_name": "nav_layout",
+            "label": "Bố cục thanh điều hướng",
+            "type": "select",
+            "field_type": "select",
+            "default": "floating_dock",
+            "default_value": "floating_dock",
+            "select_options": {
+                "floating_dock": "Thanh neo nổi (Floating Dock)",
+                "sidebar": "Thanh bên trái (Sidebar)",
+                "topnav": "Thanh ngang trên cùng (Topnav)",
+                "compact": "Thu gọn (Compact)"
+            }
+        },
+        {
+            "name": "hero_accent",
+            "field_name": "hero_accent",
+            "label": "Màu nhấn Hero trang giới thiệu",
+            "type": "color",
+            "field_type": "input",
+            "default": "#f43f5e",
+            "default_value": "#f43f5e"
+        },
+        {
+            "name": "background_url",
+            "field_name": "background_url",
+            "label": "Ảnh nền tuỳ chỉnh (HTTPS hoặc /theme/...)",
+            "type": "string",
+            "field_type": "input",
+            "default": "",
+            "default_value": ""
+        },
+        {
+            "name": "custom_css",
+            "field_name": "custom_css",
+            "label": "CSS tuỳ chỉnh bổ sung",
+            "type": "textarea",
+            "field_type": "textarea",
+            "default": "",
+            "default_value": ""
+        }
+    ],
+    "portal_ui": {
+        "preset": "rose",
+        "theme": "rose",
+        "accent": "#f43f5e",
+        "accent_secondary": "#a855f7",
+        "default_mode": "auto",
+        "font_family": "be_vietnam",
+        "card_style": "glass",
+        "bg_pattern": "aurora",
+        "bg_blur": 18,
+        "nav_layout": "floating_dock",
+        "content_width": "standard",
+        "radius": "round",
+        "hero_style": "glass",
+        "auth_layout": "centered_glass"
+    },
+    "landing_cfg": {
+        "theme": "rose",
+        "font_family": "be_vietnam",
+        "radius": "round",
+        "card_style": "glass",
+        "bg_pattern": "aurora",
+        "section_spacing": "normal",
+        "hero_layout": "globe",
+        "hero_accent": "#f43f5e",
+        "blocks": [
+            {
+                "id": "sak_hero",
+                "type": "hero",
+                "enabled": true,
+                "title": "",
+                "subtitle": "",
+                "badge": "Kết Nối Siêu Tốc · Mượt Mà Mọi Khoảnh Khắc",
+                "bg_style": "transparent",
+                "padding": "lg",
+                "align": "center",
+                "cols": 2,
+                "data": {
+                    "layout": "globe",
+                    "hero_image": "",
+                    "cta_primary": "Bắt đầu kết nối ngay",
+                    "cta_secondary": "Xem các gói ưu đãi",
+                    "cta_primary_url": "",
+                    "cta_secondary_url": "#pricing",
+                    "float_badge_1": "Xem 4K / Livestream mượt",
+                    "float_badge_2": "Nhập 1 chạm siêu dễ"
+                }
+            },
+            {
+                "id": "sak_stats",
+                "type": "stats",
+                "enabled": true,
+                "title": "Trải nghiệm kết nối nhẹ tựa mây bay",
+                "subtitle": "Không cần am hiểu kỹ thuật — đăng ký xong là kết nối mượt mà trên điện thoại và máy tính.",
+                "badge": "Ấn tượng",
+                "bg_style": "subtle",
+                "padding": "md",
+                "align": "center",
+                "cols": 4,
+                "data": {
+                    "items": [
+                        {
+                            "value": "30 giây",
+                            "label": "Kích hoạt tự động",
+                            "desc": "Quét mã VietQR nhận gói ngay"
+                        },
+                        {
+                            "value": "4K 60fps",
+                            "label": "Giải trí không giật lag",
+                            "desc": "Xem phim, lướt mạng mượt mà"
+                        },
+                        {
+                            "value": "Đa nền tảng",
+                            "label": "Dùng chung cả gia đình",
+                            "desc": "iOS, Android, Windows, macOS"
+                        },
+                        {
+                            "value": "24/7",
+                            "label": "Hỗ trợ tận tâm",
+                            "desc": "Giải đáp nhanh bằng tiếng Việt"
+                        }
+                    ]
+                }
+            },
+            {
+                "id": "sak_features",
+                "type": "features",
+                "enabled": true,
+                "title": "Mọi tiện ích bạn cần trong một bảng điều khiển tinh gọn",
+                "subtitle": "Thiết kế thân thiện, dễ sử dụng ngay từ lần đầu mở trang.",
+                "badge": "Tính năng nổi bật",
+                "bg_style": "transparent",
+                "padding": "lg",
+                "align": "center",
+                "cols": 3,
+                "data": {
+                    "items": [
+                        {
+                            "icon": "sparkles",
+                            "title": "Tự động chọn node nhanh nhất",
+                            "desc": "Hệ thống liên tục đo kiểm độ trễ để đưa thiết bị của bạn vào đường truyền thông thoáng nhất."
+                        },
+                        {
+                            "icon": "layers",
+                            "title": "Công nghệ truyền tải mới nhất",
+                            "desc": "VLESS Reality & Hysteria2 giữ kết nối bền bỉ trên cả Wi-Fi lẫn mạng di động 4G/5G."
+                        },
+                        {
+                            "icon": "smartphone",
+                            "title": "Tương thích mọi thiết bị",
+                            "desc": "Dùng một tài khoản duy nhất cho điện thoại, máy tính bảng và laptop cá nhân."
+                        },
+                        {
+                            "icon": "qrcode",
+                            "title": "Nạp ví VietQR siêu tốc",
+                            "desc": "Quét mã chuyển khoản ngân hàng tự động cộng số dư chính xác từng giây."
+                        },
+                        {
+                            "icon": "zap",
+                            "title": "Cài đặt chỉ một lần chạm",
+                            "desc": "Không cần sao chép thủ công — bấm nút Nhập nhanh là ứng dụng tự nhận đủ máy chủ."
+                        },
+                        {
+                            "icon": "globe",
+                            "title": "Mở khoá nội dung toàn cầu",
+                            "desc": "Truy cập mượt mà các nền tảng học tập, AI, làm việc từ xa và giải trí quốc tế."
+                        }
+                    ]
+                }
+            },
+            {
+                "id": "sak_steps",
+                "type": "steps",
+                "enabled": true,
+                "title": "Kết nối trong 3 bước nhẹ nhàng",
+                "subtitle": "",
+                "badge": "Hướng dẫn nhanh",
+                "bg_style": "subtle",
+                "padding": "md",
+                "align": "center",
+                "cols": 3,
+                "data": {
+                    "cta": "Đăng ký ngay",
+                    "items": [
+                        {
+                            "title": "Đăng ký bằng Email",
+                            "desc": "Tạo tài khoản nhanh gọn chưa tới 30 giây."
+                        },
+                        {
+                            "title": "Chọn gói yêu thích",
+                            "desc": "Quét mã VietQR tự động kích hoạt ngay lập tức."
+                        },
+                        {
+                            "title": "Bấm Nhập 1 chạm",
+                            "desc": "Mở ứng dụng lên và tận hưởng tốc độ tối đa."
+                        }
+                    ]
+                }
+            },
+            {
+                "id": "sak_pricing",
+                "type": "pricing",
+                "enabled": true,
+                "title": "Gói cước tiết kiệm & linh hoạt",
+                "subtitle": "Nhiều lựa chọn từ gói lẻ theo tháng đến gói năm siêu ưu đãi.",
+                "badge": "Bảng giá",
+                "bg_style": "transparent",
+                "padding": "lg",
+                "align": "center",
+                "cols": 3,
+                "data": {
+                    "best_badge": "Được yêu thích nhất",
+                    "best_plan_id": 0,
+                    "show_currency_switch": true
+                }
+            },
+            {
+                "id": "sak_apps",
+                "type": "apps",
+                "enabled": true,
+                "title": "Ứng dụng khuyên dùng cho từng thiết bị",
+                "subtitle": "Hỗ trợ đầy đủ Shadowrocket, Stash, Hiddify, Sing-box, Clash Verge…",
+                "badge": "Ứng dụng",
+                "bg_style": "subtle",
+                "padding": "md",
+                "align": "center",
+                "cols": 4,
+                "data": {
+                    "show_downloads": true
+                }
+            },
+            {
+                "id": "sak_faq",
+                "type": "faq",
+                "enabled": true,
+                "title": "Giải đáp thắc mắc thường gặp",
+                "subtitle": "",
+                "badge": "Hỏi đáp",
+                "bg_style": "transparent",
+                "padding": "md",
+                "align": "center",
+                "cols": 2,
+                "data": {
+                    "items": []
+                }
+            },
+            {
+                "id": "sak_cta",
+                "type": "cta",
+                "enabled": true,
+                "title": "Trải nghiệm không gian kết nối mượt mà ngay hôm nay",
+                "subtitle": "Đăng ký miễn phí và kết nối chỉ trong nháy mắt.",
+                "badge": "",
+                "bg_style": "gradient",
+                "padding": "lg",
+                "align": "center",
+                "cols": 2,
+                "data": {
+                    "btn_label": "Tạo tài khoản miễn phí",
+                    "btn_url": "",
+                    "secondary_label": "",
+                    "secondary_url": ""
+                }
+            }
+        ]
+    }
+}

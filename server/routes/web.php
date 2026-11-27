@@ -32,6 +32,68 @@ Route::get('/api/v1/client/subscribe', function (Request $r) {   // 1.9.9: link 
     if (!preg_match('/^[a-f0-9]{32}$/', $t)) abort(404);
     return app(ApiController::class)->op($r, 'px_sub', ['token' => $t]);
 });
+// Phục vụ tài nguyên tĩnh an toàn cho các gói giao diện tự cài hoặc đi kèm Plugin (/theme/{code}/{path})
+Route::get('/theme/{code}/{path}', function (Request $r, string $code, string $path) {
+    if (str_contains($path, '..') || str_starts_with($path, '/') || str_contains($path, '\\') || str_contains($path, "\0")) {
+        abort(404);
+    }
+    $ext = strtolower(pathinfo($path, PATHINFO_EXTENSION));
+    $mimeMap = [
+        'css' => 'text/css; charset=utf-8',
+        'js' => 'application/javascript; charset=utf-8',
+        'mjs' => 'application/javascript; charset=utf-8',
+        'json' => 'application/json; charset=utf-8',
+        'webmanifest' => 'application/manifest+json; charset=utf-8',
+        'png' => 'image/png',
+        'jpg' => 'image/jpeg',
+        'jpeg' => 'image/jpeg',
+        'webp' => 'image/webp',
+        'gif' => 'image/gif',
+        'svg' => 'image/svg+xml',
+        'ico' => 'image/x-icon',
+        'woff' => 'font/woff',
+        'woff2' => 'font/woff2',
+        'ttf' => 'font/ttf',
+    ];
+    if (!isset($mimeMap[$ext])) {
+        abort(404);
+    }
+
+    $candidates = [storage_path('theme/' . $code)];
+    foreach ([base_path('plugins-core'), base_path('plugins')] as $pRoot) {
+        if (is_dir($pRoot)) {
+            foreach (glob($pRoot . '/*/themes/' . $code, GLOB_ONLYDIR) ?: [] as $tDir) {
+                $candidates[] = $tDir;
+            }
+        }
+    }
+
+    foreach ($candidates as $themeRoot) {
+        if (!is_dir($themeRoot) || is_link($themeRoot)) {
+            continue;
+        }
+        $realRoot = realpath($themeRoot);
+        $targetFile = $themeRoot . '/' . $path;
+        if ($realRoot === false || is_link($targetFile)) {
+            continue;
+        }
+        $realFile = realpath($targetFile);
+        if ($realFile !== false && is_file($realFile) && str_starts_with($realFile, $realRoot . DIRECTORY_SEPARATOR)) {
+            $headers = [
+                'Content-Type' => $mimeMap[$ext],
+                'X-Content-Type-Options' => 'nosniff',
+                'Cache-Control' => 'public, max-age=3600',
+            ];
+            if ($ext === 'svg') {
+                $headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
+            }
+            return response()->file($realFile, $headers);
+        }
+    }
+
+    abort(404);
+})->where(['code' => '[a-z0-9_-]{2,48}', 'path' => '[A-Za-z0-9._/-]{1,200}']);
+
 // 1.9.10: /<px_sub_path>/<token> như route client.subscribe của Xboard (đọc cài đặt lúc chạy — đổi đường dẫn không cần khởi động lại); /s/<token> cũ luôn chạy
 Route::get('/{sp}/{token}', function (Request $r, string $sp, string $token) {
     if ($sp !== 's' && $sp !== pxSubPath()) abort(404);
@@ -41,13 +103,25 @@ Route::get('/{sp}/{token}', function (Request $r, string $sp, string $token) {
 Route::match(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'], '/api/v1/{path?}', RestController::class)
     ->where('path', '.*')->withoutMiddleware(ValidateCsrfToken::class);
 
+// Kiểm tra yêu cầu xem trước trực tiếp từ iframe Admin Visual Studio (chỉ hợp lệ khi có phiên quản trị viên)
+$isStudioPreview = function (Request $r): bool {
+    if ((string)$r->query('studio_preview', '') === '') {
+        return false;
+    }
+    try {
+        return function_exists('ptAdminSession') && ptAdminSession($r);
+    } catch (\Throwable $e) {
+        return false;
+    }
+};
+
 // Trang chính (SPA) + hồ sơ công khai trong app: /username — luôn hỏi bản mới, service worker lo phần mở nhanh
 /*
  * Chống "View Page Source" kiểu Twitter: yêu cầu không có Referer cùng trang (gõ địa chỉ, view-source:, curl…) chỉ nhận
  * một trang vỏ rỗng. Vỏ đặt cookie ngắn rồi tự tải lại → lần này trình duyệt gửi Referer → trả giao diện thật (không lưu cache).
  * Cookie sg_shell (5 giây) chống vòng lặp khi trình duyệt chặn Referer. Chỉ là lớp che — bảo vệ thật nằm ở API đòi đăng nhập.
  */
-$page = function (Request $r, string $name = 'index.html', array $extra = [], ?callable $tf = null) {
+$page = function (Request $r, string $name = 'index.html', array $extra = [], ?callable $tf = null) use ($isStudioPreview) {
     // Giao diện thật nằm NGOÀI public/ (resources/spa/*.html) → không ai tải thẳng file tĩnh được
     $f = resource_path('spa/' . $name);
     $pub = public_path($name);
@@ -65,6 +139,9 @@ $page = function (Request $r, string $name = 'index.html', array $extra = [], ?c
     $bot = $ua === '' ? false : (bool)preg_match('/bot\b|crawler|spider|slurp|googlebot|google-inspectiontool|bingbot|duckduck|yandex|baidu|applebot|facebookexternalhit|facebot|twitterbot|telegrambot|whatsapp|zalo|slackbot|discordbot|linkedinbot|skypeuripreview|embedly|pinterest|petalbot|lighthouse|pagespeed|ahrefs|semrush/i', $ua);
     $guard = $name === 'admin.html';
     if ($name === 'portal.html' && !$bot) { try { $guard = ptCfg('pt_view_guard') !== '0'; } catch (\Throwable $e) { $guard = false; } }
+    if ($isStudioPreview($r)) {
+        $guard = false;
+    }
     if (!$guard || $sameRef || $r->headers->get('X-Sg-App') === '1' || $r->cookies->get('sg_shell') === '1') {
         $baseHdr = ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-store, private', 'Vary' => 'Referer, Cookie, X-Sg-App, User-Agent', 'Permissions-Policy' => 'camera=(), microphone=(), geolocation=(), browsing-topics=()'];
         if ($tf) return response($tf((string)file_get_contents($f)), 200, $baseHdr + $extra);
@@ -90,12 +167,65 @@ $page = function (Request $r, string $name = 'index.html', array $extra = [], ?c
     ]);
 };
 /* Trang quản trị: chỉ phiên khách cổng có vai trò admin nhận admin.html; người khác nhận cổng khách như đường dẫn lạ */
-$portal = fn(Request $r) => $page($r, 'portal.html', ['X-Frame-Options' => 'DENY'], function (string $h) use ($r) {
-    try {
-        $https = $r->isSecure() || strtolower((string)$r->headers->get('x-forwarded-proto', '')) === 'https' || ptHost() === strtolower($r->getHost());
-        return ptPortalHtml($h, ($https ? 'https://' : 'http://') . $r->getHttpHost());
-    } catch (\Throwable $e) { report($e); return $h; }
-});
+$portal = function (Request $r) use ($page, $isStudioPreview) {
+    $pvMode = strtolower(trim((string)$r->query('studio_preview', '')));
+    $adminPv = $isStudioPreview($r);
+    $isDedicatedLanding = false;
+    try { $isDedicatedLanding = function_exists('ptIsLanding') && ptIsLanding(); } catch (\Throwable $e) {}
+
+    // Phục vụ Theme SPA độc lập chuẩn Xboard (storage/theme/{code}/index.html) khi đang kích hoạt (hoặc khi admin xem trước ?studio_preview=standalone)
+    if ((!$adminPv && !$isDedicatedLanding) || ($adminPv && $pvMode === 'standalone')) {
+        try {
+            $stCode = ($adminPv && $pvMode === 'standalone' && $r->query('theme_code', '') !== '')
+                ? strtolower(trim((string)$r->query('theme_code', '')))
+                : strtolower(trim((string)setting('pt_standalone_theme', '')));
+
+            if ($stCode !== '' && preg_match('/^[a-z0-9_-]{2,48}$/', $stCode)) {
+                $themesRoot = realpath(storage_path('theme'));
+                $stIndex = $themesRoot !== false ? realpath($themesRoot . '/' . $stCode . '/index.html') : false;
+                if ($themesRoot !== false && $stIndex !== false && is_file($stIndex) && str_starts_with($stIndex, $themesRoot . DIRECTORY_SEPARATOR)) {
+                    $rawHtml = (string)file_get_contents($stIndex);
+                    $cfgValues = class_exists(\App\Services\ThemePackageService::class)
+                        ? app(\App\Services\ThemePackageService::class)->getThemeConfigValues($stCode)
+                        : [];
+                    $verFile = base_path('VERSION');
+                    $appVer = is_file($verFile) ? trim((string)@file_get_contents($verFile)) : '2.0.0';
+                    $winSettings = [
+                        'title' => function_exists('ptTitle') ? ptTitle() : 'Levals VPN',
+                        'description' => function_exists('ptSeoDesc') ? ptSeoDesc() : (function_exists('ptCfg') ? ptCfg('pt_landing_sub') : ''),
+                        'assets_path' => '/theme/' . $stCode,
+                        'theme' => array_merge(['via' => $stCode], is_array($cfgValues) ? $cfgValues : []),
+                        'version' => $appVer,
+                        'background_url' => (string)($cfgValues['background_url'] ?? ''),
+                        'logo' => (function_exists('ptAssetUrl') ? ptAssetUrl('logo') : '') ?: null,
+                        'i18n' => ['vi-VN', 'en-US', 'zh-CN'],
+                    ];
+                    $script = '<script>window.settings = ' . json_encode($winSettings, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP) . ";</script>\n";
+                    if (stripos($rawHtml, '</head>') !== false) {
+                        $rawHtml = preg_replace_callback('#</head>#i', fn() => $script . '</head>', $rawHtml, 1) ?? $rawHtml;
+                    } else {
+                        $rawHtml = $script . $rawHtml;
+                    }
+                    return response($rawHtml, 200, [
+                        'Content-Type' => 'text/html; charset=utf-8',
+                        'Cache-Control' => 'no-store, private',
+                        'X-Frame-Options' => 'SAMEORIGIN',
+                        'X-Content-Type-Options' => 'nosniff',
+                    ]);
+                }
+            }
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
+
+    return $page($r, 'portal.html', ['X-Frame-Options' => 'SAMEORIGIN'], function (string $h) use ($r) {
+        try {
+            $https = $r->isSecure() || strtolower((string)$r->headers->get('x-forwarded-proto', '')) === 'https' || ptHost() === strtolower($r->getHost());
+            return ptPortalHtml($h, ($https ? 'https://' : 'http://') . $r->getHttpHost());
+        } catch (\Throwable $e) { report($e); return $h; }
+    });
+};
 $admin = function (Request $r) use ($page, $portal) {
     try { if (!ptAdminSession($r)) return $portal($r); } catch (\Throwable $e) { report($e); return $portal($r); }
     try { $h = strtolower($r->getHost()); if ((string)setting('admin_host', '') !== $h) setSetting('admin_host', $h); } catch (\Throwable $e) { report($e); }

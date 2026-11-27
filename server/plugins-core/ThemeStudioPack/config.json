@@ -1,0 +1,26 @@
+{
+    "name": "Bộ Giao Diện Cao Cấp (Theme Studio Pack)",
+    "code": "theme_studio_pack",
+    "version": "1.2.0",
+    "type": "theme",
+    "author": "Levals Studio",
+    "url": "https://github.com/harryngne/levals-vpn",
+    "description": "Cung cấp gói giao diện cao cấp Midnight Obsidian & Sakura Frosted Glass, đồng thời hỗ trợ đồng bộ và cập nhật theme tự động qua hệ thống Plugin.",
+    "requires": {
+        "php": "^8.2"
+    },
+    "config": {
+        "auto_sync_on_upgrade": {
+            "type": "boolean",
+            "label": "Tự động đồng bộ giao diện khi nâng cấp Plugin",
+            "description": "Khi nâng cấp phiên bản Plugin này, nếu website đang kích hoạt một trong các giao diện đi kèm thì tự động áp dụng bản cập nhật giao diện mới nhất.",
+            "default": true
+        },
+        "seasonal_sparkles": {
+            "type": "boolean",
+            "label": "Hiệu ứng ánh sáng hạt mịn cao cấp (Sparkles)",
+            "description": "Bật cờ hiệu ứng hạt sáng nhẹ nhàng trên Cổng khách hàng và Trang giới thiệu khi sử dụng gói Theme Studio Pack.",
+            "default": false
+        }
+    }
+}

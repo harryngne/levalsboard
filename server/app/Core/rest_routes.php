@@ -196,8 +196,15 @@ return [
     'admin_plugin_config'       => ['POST',   '/admin/plugins/config'],
     'admin_plugin_upload'       => ['POST',   '/admin/plugins/upload'],
     'admin_plugin_delete'       => ['POST',   '/admin/plugins/delete'],
-    // Tuỳ chỉnh giao diện Cổng khách & nội dung / giao diện Trang giới thiệu (Landing)
+    // Tuỳ chỉnh giao diện Cổng khách, Trang giới thiệu (Visual Studio) & Quản lý gói Theme
     'admin_theme_get'           => ['GET',    '/admin/appearance'],
     'admin_theme_save'          => ['PUT',    '/admin/appearance'],
     'admin_theme_reset'         => ['POST',   '/admin/appearance/reset'],
+    'admin_themes_list'         => ['GET',    '/admin/themes'],
+    'admin_theme_activate'      => ['POST',   '/admin/themes/activate'],
+    'admin_theme_pkg_config'    => ['POST',   '/admin/themes/config'],
+    'admin_theme_upload'        => ['POST',   '/admin/themes/upload'],
+    'admin_theme_install_url'   => ['POST',   '/admin/themes/install-url'],
+    'admin_theme_export'        => ['POST',   '/admin/themes/export'],
+    'admin_theme_delete'        => ['POST',   '/admin/themes/delete'],
 ];

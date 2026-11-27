@@ -42,6 +42,8 @@ class PluginResource extends JsonResource
             'config' => $data['config'] ?? [],
             'values' => $data['values'] ?? [],
             'readme' => (string)($data['readme'] ?? ''),
+            'themes_count' => (int)($data['themes_count'] ?? count(is_array($data['themes'] ?? null) ? $data['themes'] : [])),
+            'themes' => array_values(is_array($data['themes'] ?? null) ? $data['themes'] : []),
         ];
     }
 }

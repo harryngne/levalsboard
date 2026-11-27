@@ -56,8 +56,8 @@ const PT_SETTINGS = [
     'pt_hook_allow' => '',
     // 2.5.0: đăng nhập OAuth (portal_oauth.php) — bật/tắt, Client ID, Client Secret từng nhà cung cấp; GitLab tự host: đổi pt_oa_gitlab_url
     'pt_oa_facebook_on' => '0', 'pt_oa_facebook_id' => '', 'pt_oa_facebook_secret' => '', 'pt_oa_twitter_on' => '0', 'pt_oa_twitter_id' => '', 'pt_oa_twitter_secret' => '', 'pt_oa_linkedin_on' => '0', 'pt_oa_linkedin_id' => '', 'pt_oa_linkedin_secret' => '', 'pt_oa_github_on' => '0', 'pt_oa_github_id' => '', 'pt_oa_github_secret' => '', 'pt_oa_gitlab_on' => '0', 'pt_oa_gitlab_id' => '', 'pt_oa_gitlab_secret' => '', 'pt_oa_bitbucket_on' => '0', 'pt_oa_bitbucket_id' => '', 'pt_oa_bitbucket_secret' => '', 'pt_oa_slack_on' => '0', 'pt_oa_slack_id' => '', 'pt_oa_slack_secret' => '', 'pt_oa_gitlab_url' => 'https://gitlab.com',
-    // 11.39: trang giới thiệu (landing) ở tên miền riêng hoặc trên cùng tên miền + cấu hình giao diện chi tiết (JSON)
-    'pt_landing_hosts' => '', 'pt_landing_on' => '0', 'pt_landing_title' => '', 'pt_landing_sub' => '', 'pt_landing_faq' => '', 'pt_landing_plans' => '1', 'pt_landing_cfg' => '', 'pt_portal_ui' => '',
+    // 11.39: trang giới thiệu (landing) ở tên miền riêng hoặc trên cùng tên miền + cấu hình giao diện chi tiết (JSON) & trạng thái gói theme
+    'pt_landing_hosts' => '', 'pt_landing_on' => '0', 'pt_landing_title' => '', 'pt_landing_sub' => '', 'pt_landing_faq' => '', 'pt_landing_plans' => '1', 'pt_landing_cfg' => '', 'pt_portal_ui' => '', 'pt_active_theme' => 'levals_default', 'pt_active_landing_theme' => 'levals_default', 'pt_standalone_theme' => '',
     // 11.29: cửa hàng (bán thêm hàng ngoài VPN), STK nhận chuyển khoản duyệt tay, tỷ giá tự động
     'pt_shop_on' => '0', 'pt_shop_title' => '', 'pt_shop_sub' => '', 'pt_shop_banner' => '', 'pt_shop_vpn' => '1', 'pt_shop_comm' => '1',
     'pt_manual_bank' => '', 'pt_manual_acc' => '', 'pt_manual_name' => '', 'pt_manual_qr' => '', 'pt_rate_auto' => '1',
@@ -1204,7 +1204,8 @@ function ptLandingOut(): array {
     foreach (preg_split('/\r?\n/', ptCfg('pt_landing_faq')) as $l) { $l = trim($l); if ($l === '' || !str_contains($l, '|')) continue; [$q, $a] = array_map('trim', explode('|', $l, 2)); if ($q !== '' && $a !== '') $faq[] = ['q' => mb_substr($q, 0, 200), 'a' => mb_substr($a, 0, 1000)]; }
     $lcfg = class_exists(\App\Services\LandingService::class) ? app(\App\Services\LandingService::class)->getConfig() : (json_decode(ptCfg('pt_landing_cfg'), true) ?: []);
     if (!empty($lcfg['faq_items']) && is_array($lcfg['faq_items'])) $faq = $lcfg['faq_items'];
-    $showPlans = ($lcfg['pricing_on'] ?? true) !== false && ptCfg('pt_landing_plans') !== '0';
+    $hasPricingBlock = collect($lcfg['blocks'] ?? [])->contains(fn($b) => is_array($b) && ($b['type'] ?? '') === 'pricing' && !empty($b['enabled']));
+    $showPlans = ptCfg('pt_landing_plans') !== '0' && (($lcfg['pricing_on'] ?? true) !== false || $hasPricingBlock);
     $plans = !$showPlans ? [] : array_map(fn($p) => ['id' => $p['id'], 'name' => $p['name'], 'content' => (string)($p['content'] ?? ''), 'transfer_gb' => $p['transfer_gb'], 'device_limit' => $p['device_limit'], 'speed_limit' => $p['speed_limit'],
         'currency' => $p['currency'], 'plan_currency' => $p['plan_currency'],
         'prices' => array_filter(array_intersect_key($p['prices'], PT_PERIODS), fn($v) => $v !== null),
@@ -1217,6 +1218,7 @@ function ptPublicCfg(): array {
     $lcfg = class_exists(\App\Services\LandingService::class) ? app(\App\Services\LandingService::class)->getConfig() : (json_decode(ptCfg('pt_landing_cfg'), true) ?: []);
     $pui = class_exists(\App\Services\ThemeService::class) ? app(\App\Services\ThemeService::class)->getPortalUi() : (json_decode(ptCfg('pt_portal_ui'), true) ?: []);
     $showLanding = ptIsLanding() || ptCfg('pt_landing_on') === '1' || !empty($lcfg['show_on_main']);
+    $landingPayload = ptLandingOut();
     $vCountry = ptVisitorCountry();
     $out = ['on' => ptOn(), 'title' => ptTitle(), 'currency' => ptCur(), 'decimals' => PT_DEC[ptCur()],
         'fx_auto' => ptCfg('pt_fx_display') === '1', 'fx_currencies' => ptDisplayCurrencies(), 'fx_rates' => ptFxRatesOut(), 'fx_decimals' => PT_DEC,
@@ -1232,8 +1234,8 @@ function ptPublicCfg(): array {
         'withdraw' => ptCfg('pt_withdraw_on') !== '0', 'withdraw_min' => (int)ptCfg('pt_withdraw_min'), 'methods' => array_values(array_filter(array_map('trim', explode(',', ptCfg('pt_withdraw_methods')))))] : null,
         'wwd' => ptCfg('pt_wwd_on') === '1' && ptCfg('pt_withdraw_on') !== '0' ? ['min' => (int)ptCfg('pt_wwd_min'), 'fee' => (float)ptCfg('pt_wwd_fee'), 'methods' => array_values(array_filter(array_map('trim', explode(',', ptCfg('pt_withdraw_methods')))))] : null,   // 2.8.0
         'xfer' => ptCfg('pt_xfer_on') === '1' ? ['min' => (int)ptCfg('pt_xfer_min'), 'max' => (int)ptCfg('pt_xfer_max'), 'fee' => (float)ptCfg('pt_xfer_fee')] : null,
-        'landing' => $showLanding ? ptLandingOut() : null,   // 11.39 + hỗ trợ bật trên cùng tên miền chính
-        'landing_preview' => !$showLanding ? ptLandingOut() : null,
+        'landing' => $showLanding ? $landingPayload : null,   // 11.39 + hỗ trợ bật trên cùng tên miền chính
+        'landing_preview' => $landingPayload,
         'portal_ui' => $pui ?: null,
         'favicon' => ptAssetUrl('favicon') ?: null,
         'landing_url' => !ptIsLanding() && ptLandingHosts() && ptHost() !== '' && strtolower(preg_replace('/:\d+$/', '', (string)($_SERVER['HTTP_HOST'] ?? ''))) === ptHost() ? ptLandingUrl() : null,   // 11.40: cổng khách không có trang đăng nhập riêng → về trang giới thiệu

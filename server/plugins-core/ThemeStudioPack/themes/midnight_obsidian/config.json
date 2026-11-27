@@ -1,0 +1,328 @@
+{
+    "code": "midnight_obsidian",
+    "name": "Midnight Obsidian Gold",
+    "version": "1.2.0",
+    "author": "Levals Studio",
+    "description": "Phong cách thương gia hạng sang với ánh vàng kim hổ phách (#f59e0b) nổi bật trên nền đá đen Obsidian (#09090b), thẻ kính mờ cực quang và bố cục Hero chia đôi đẳng cấp.",
+    "mode": "preset",
+    "targets": [
+        "portal",
+        "landing"
+    ],
+    "preview_colors": [
+        "#f59e0b",
+        "#fbbf24",
+        "#09090b"
+    ],
+    "screenshot": "preview.svg",
+    "configs": [
+        {
+            "name": "primary_color",
+            "field_name": "primary_color",
+            "label": "Màu vàng nhấn chính (#RRGGBB)",
+            "type": "color",
+            "field_type": "input",
+            "default": "#f59e0b",
+            "default_value": "#f59e0b"
+        },
+        {
+            "name": "secondary_color",
+            "field_name": "secondary_color",
+            "label": "Màu ánh kim phụ (#RRGGBB)",
+            "type": "color",
+            "field_type": "input",
+            "default": "#fbbf24",
+            "default_value": "#fbbf24"
+        },
+        {
+            "name": "default_mode",
+            "field_name": "default_mode",
+            "label": "Chế độ sáng / tối mặc định",
+            "type": "select",
+            "field_type": "select",
+            "default": "dark",
+            "default_value": "dark",
+            "select_options": {
+                "dark": "Đêm Obsidian (Khuyên dùng)",
+                "auto": "Tự động theo thiết bị",
+                "light": "Sáng kem Champagne"
+            }
+        },
+        {
+            "name": "nav_layout",
+            "field_name": "nav_layout",
+            "label": "Bố cục thanh điều hướng",
+            "type": "select",
+            "field_type": "select",
+            "default": "sidebar",
+            "default_value": "sidebar",
+            "select_options": {
+                "sidebar": "Thanh bên trái (Sidebar)",
+                "floating_dock": "Thanh neo nổi (Floating Dock)",
+                "topnav": "Thanh ngang trên cùng (Topnav)",
+                "compact": "Thu gọn (Compact)"
+            }
+        },
+        {
+            "name": "hero_accent",
+            "field_name": "hero_accent",
+            "label": "Màu nhấn Hero trang giới thiệu",
+            "type": "color",
+            "field_type": "input",
+            "default": "#f59e0b",
+            "default_value": "#f59e0b"
+        },
+        {
+            "name": "background_url",
+            "field_name": "background_url",
+            "label": "Ảnh nền tuỳ chỉnh (HTTPS hoặc /theme/...)",
+            "type": "string",
+            "field_type": "input",
+            "default": "",
+            "default_value": ""
+        },
+        {
+            "name": "custom_css",
+            "field_name": "custom_css",
+            "label": "CSS tuỳ chỉnh bổ sung",
+            "type": "textarea",
+            "field_type": "textarea",
+            "default": "",
+            "default_value": ""
+        }
+    ],
+    "portal_ui": {
+        "preset": "amber",
+        "theme": "amber",
+        "accent": "#f59e0b",
+        "accent_secondary": "#fbbf24",
+        "default_mode": "dark",
+        "font_family": "jakarta",
+        "card_style": "glass",
+        "bg_pattern": "aurora",
+        "bg_blur": 16,
+        "nav_layout": "sidebar",
+        "content_width": "standard",
+        "radius": "default",
+        "hero_style": "glass",
+        "auth_layout": "centered_glass"
+    },
+    "landing_cfg": {
+        "theme": "amber",
+        "font_family": "jakarta",
+        "radius": "default",
+        "card_style": "glass",
+        "bg_pattern": "aurora",
+        "section_spacing": "spacious",
+        "hero_layout": "split",
+        "hero_accent": "#f59e0b",
+        "blocks": [
+            {
+                "id": "obs_hero",
+                "type": "hero",
+                "enabled": true,
+                "title": "",
+                "subtitle": "",
+                "badge": "Đường Truyền Hạng Nhất · Tuyến VIP Quốc Tế",
+                "bg_style": "transparent",
+                "padding": "lg",
+                "align": "left",
+                "cols": 2,
+                "data": {
+                    "layout": "split",
+                    "hero_image": "",
+                    "cta_primary": "Trải nghiệm đặc quyền",
+                    "cta_secondary": "Khám phá các gói VIP",
+                    "cta_primary_url": "",
+                    "cta_secondary_url": "#pricing",
+                    "float_badge_1": "Tuyến IPLC / CN2 GIA",
+                    "float_badge_2": "Độ trễ siêu thấp < 15ms"
+                }
+            },
+            {
+                "id": "obs_stats",
+                "type": "stats",
+                "enabled": true,
+                "title": "Chuẩn mực đường truyền cao cấp",
+                "subtitle": "Được tinh chỉnh chuyên sâu cho nhu cầu làm việc quốc tế, giao dịch tài chính thời gian thực và giải trí 8K.",
+                "badge": "Chỉ số thực tế",
+                "bg_style": "card",
+                "padding": "md",
+                "align": "center",
+                "cols": 4,
+                "data": {
+                    "items": [
+                        {
+                            "value": "99.98%",
+                            "label": "Độ sẵn sàng toàn mạng",
+                            "desc": "Cân bằng tải đa hướng tự động"
+                        },
+                        {
+                            "value": "25 Gbps",
+                            "label": "Băng thông đường trục",
+                            "desc": "Đáp ứng tức thì lưu lượng đột biến"
+                        },
+                        {
+                            "value": "40+ Cụm",
+                            "label": "Vị trí máy chủ chiến lược",
+                            "desc": "Á, Âu, Bắc Mỹ, Úc"
+                        },
+                        {
+                            "value": "0 Nhật ký",
+                            "label": "Bảo mật danh tính",
+                            "desc": "Mã hoá VLESS Reality & Hysteria2"
+                        }
+                    ]
+                }
+            },
+            {
+                "id": "obs_features",
+                "type": "features",
+                "enabled": true,
+                "title": "Thiết kế cho hiệu năng không thoả hiệp",
+                "subtitle": "Từng nút mạng đều được tuyển chọn trên các nhà cung cấp hạ tầng Tier-1 hàng đầu châu Á và thế giới.",
+                "badge": "Ưu thế công nghệ",
+                "bg_style": "transparent",
+                "padding": "lg",
+                "align": "center",
+                "cols": 3,
+                "data": {
+                    "items": [
+                        {
+                            "icon": "rocket",
+                            "title": "Tăng tốc tuyến riêng VIP",
+                            "desc": "Đi đường tắt qua các trạm trung chuyển quốc tế ưu tiên, loại bỏ tình trạng nghẽn cáp biển buổi tối."
+                        },
+                        {
+                            "icon": "shield",
+                            "title": "Mã hoá tàng hình thế hệ mới",
+                            "desc": "Tích hợp VLESS Reality, Hysteria2 và TUIC giúp lưu lượng hoà trộn tự nhiên như HTTPS tiêu chuẩn."
+                        },
+                        {
+                            "icon": "smartphone",
+                            "title": "Đa thiết bị mượt mà",
+                            "desc": "Hoạt động hoàn hảo trên iPhone, iPad, MacBook, Windows, Android TV và Router gia đình."
+                        },
+                        {
+                            "icon": "qrcode",
+                            "title": "Thanh toán tức thì 24/7",
+                            "desc": "Quét mã VietQR hoặc cổng thanh toán tự động, kích hoạt gói ngay lập tức không cần chờ đợi."
+                        },
+                        {
+                            "icon": "zap",
+                            "title": "Đồng bộ cấu hình 1 chạm",
+                            "desc": "Nhập toàn bộ danh sách máy chủ thông minh vào Shadowrocket, Stash, Clash Verge, Sing-box chỉ bằng 1 nút bấm."
+                        },
+                        {
+                            "icon": "lifebuoy",
+                            "title": "Chăm sóc khách hàng ưu tiên",
+                            "desc": "Đội ngũ kỹ thuật phản hồi nhanh chóng ngay trong mục Hỗ trợ và kênh Telegram chính thức."
+                        }
+                    ]
+                }
+            },
+            {
+                "id": "obs_testimonials",
+                "type": "testimonials",
+                "enabled": true,
+                "title": "Khách hàng nói gì về chất lượng đường truyền",
+                "subtitle": "Được tin dùng bởi các kỹ sư phần mềm, nhà sáng tạo nội dung và doanh nhân thường xuyên công tác quốc tế.",
+                "badge": "Đánh giá thực tế",
+                "bg_style": "subtle",
+                "padding": "lg",
+                "align": "center",
+                "cols": 3,
+                "data": {
+                    "items": [
+                        {
+                            "name": "Minh Quân",
+                            "role": "Kỹ sư DevOps",
+                            "quote": "SSH và kéo Docker image từ Singapore, Tokyo vào buổi tối vẫn đạt tối đa băng thông đường truyền nhà mạng, ping cực kỳ phẳng.",
+                            "rating": 5,
+                            "avatar": ""
+                        },
+                        {
+                            "name": "Thanh Hà",
+                            "role": "Nhà thiết kế sản phẩm",
+                            "quote": "Giao diện quản lý đẹp xuất sắc, bấm một chạm trên iPhone và MacBook là tự cấu hình xong hết, không phải chỉnh tay bất kỳ thông số nào.",
+                            "rating": 5,
+                            "avatar": ""
+                        },
+                        {
+                            "name": "Hoàng Nam",
+                            "role": "Quản lý dự án quốc tế",
+                            "quote": "Họp video HD liên tục với đối tác tại Mỹ và châu Âu suốt nhiều tháng liền mà chưa từng bị rớt kết nối lần nào.",
+                            "rating": 5,
+                            "avatar": ""
+                        }
+                    ]
+                }
+            },
+            {
+                "id": "obs_pricing",
+                "type": "pricing",
+                "enabled": true,
+                "title": "Lựa chọn gói đặc quyền phù hợp với bạn",
+                "subtitle": "Toàn bộ các gói đều mở khoá giao thức tốc độ cao và hệ thống tự động chọn máy chủ tối ưu.",
+                "badge": "Bảng giá",
+                "bg_style": "transparent",
+                "padding": "lg",
+                "align": "center",
+                "cols": 3,
+                "data": {
+                    "best_badge": "Đề xuất tốt nhất",
+                    "best_plan_id": 0,
+                    "show_currency_switch": true
+                }
+            },
+            {
+                "id": "obs_apps",
+                "type": "apps",
+                "enabled": true,
+                "title": "Hỗ trợ trọn bộ ứng dụng khách hàng đầu",
+                "subtitle": "Tải ứng dụng chính chủ và bấm đồng bộ chỉ trong vài giây.",
+                "badge": "Thiết bị",
+                "bg_style": "subtle",
+                "padding": "md",
+                "align": "center",
+                "cols": 4,
+                "data": {
+                    "show_downloads": true
+                }
+            },
+            {
+                "id": "obs_faq",
+                "type": "faq",
+                "enabled": true,
+                "title": "Câu hỏi thường gặp",
+                "subtitle": "",
+                "badge": "Hỏi đáp",
+                "bg_style": "transparent",
+                "padding": "md",
+                "align": "center",
+                "cols": 2,
+                "data": {
+                    "items": []
+                }
+            },
+            {
+                "id": "obs_cta",
+                "type": "cta",
+                "enabled": true,
+                "title": "Khởi tạo kết nối tốc độ cao ngay hôm nay",
+                "subtitle": "Chỉ mất 30 giây để đăng ký và tận hưởng không gian Internet tự do, an toàn, không giới hạn.",
+                "badge": "",
+                "bg_style": "gradient",
+                "padding": "lg",
+                "align": "center",
+                "cols": 2,
+                "data": {
+                    "btn_label": "Bắt đầu ngay",
+                    "btn_url": "",
+                    "secondary_label": "",
+                    "secondary_url": ""
+                }
+            }
+        ]
+    }
+}
