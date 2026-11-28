@@ -7,28 +7,33 @@ namespace App\Http\Controllers\V2\Admin;
 use App\Core\SessionBag;
 use App\Http\Controllers\Controller;
 use App\Services\LandingService;
+use App\Services\ThemePackageService;
 use App\Services\ThemeService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
+use RuntimeException;
 use Throwable;
 
 /**
- * Bộ điều khiển Quản trị V2 quản lý Giao diện Trang giới thiệu (`pt_landing_cfg` + `landing_meta`)
- * và Giao diện Cổng khách hàng (`pt_portal_ui`).
+ * Bộ điều khiển Quản trị V2 quản lý toàn diện:
+ *  - Visual Builder cho Trang giới thiệu (`pt_landing_cfg` + `landing_meta`)
+ *  - Visual Studio cho Cổng khách hàng (`pt_portal_ui`)
+ *  - Trình quản lý & Cập nhật Gói Giao Diện kiểu Xboard / Plugin / ZIP / GitHub (`ThemePackageService`).
  */
 class ThemeController extends Controller
 {
     public function __construct(
         protected LandingService $landingService,
         protected ThemeService $themeService,
+        protected ThemePackageService $themePackageService,
     ) {
     }
 
     /**
-     * Trả về cấu hình hiện tại của `landing_cfg`, `portal_ui` và `landing_meta` (cùng bí danh `meta` cho giao diện).
+     * Trả về cấu hình hiện tại của `landing_cfg`, `portal_ui`, `landing_meta`, `meta` cùng danh sách `themes` và `active_theme`.
      */
     public function show(Request $request): JsonResponse
     {
@@ -110,9 +115,12 @@ class ThemeController extends Controller
 
         if ($target === 'landing' || $target === 'all') {
             $this->landingService->reset();
+            $this->saveSingleSetting(ThemePackageService::ACTIVE_LANDING_KEY, ThemePackageService::DEFAULT_THEME_CODE);
         }
         if ($target === 'portal' || $target === 'all') {
             $uiDef = $this->themeService->reset();
+            $this->saveSingleSetting(ThemePackageService::STANDALONE_KEY, '');
+            $this->saveSingleSetting(ThemePackageService::ACTIVE_PORTAL_KEY, ThemePackageService::DEFAULT_THEME_CODE);
             if (!empty($uiDef['accent'])) {
                 $this->saveSingleSetting('pt_accent', (string)$uiDef['accent']);
             }
@@ -135,7 +143,269 @@ class ThemeController extends Controller
     }
 
     /**
-     * Dựng dữ liệu phản hồi đầy đủ gồm `landing_cfg`, `portal_ui`, `landing_meta` và `meta`.
+     * Liệt kê toàn bộ gói giao diện từ cả 3 nguồn (`builtin`, `plugin`, `custom`) và trạng thái kích hoạt.
+     */
+    public function listPackages(Request $request): JsonResponse
+    {
+        if ($denied = $this->guardAdmin($request)) {
+            return $denied;
+        }
+
+        $themes = $this->themePackageService->listThemes();
+        $active = $this->themePackageService->getActiveState();
+
+        return $this->json([
+            'ok' => true,
+            'themes' => $themes,
+            'items' => $themes,
+            'active_theme' => $active,
+        ]);
+    }
+
+    /**
+     * Kích hoạt một gói giao diện cho `portal`, `landing` hoặc đồng thời cả hai (`both`).
+     */
+    public function activatePackage(Request $request): JsonResponse
+    {
+        if ($denied = $this->guardAdmin($request)) {
+            return $denied;
+        }
+
+        $payload = $this->mergedInput($request);
+        $code = strtolower(trim((string)($payload['code'] ?? '')));
+        $target = strtolower(trim((string)($payload['target'] ?? 'both')));
+        if ($target === '') {
+            $target = 'both';
+        }
+
+        if ($code === '') {
+            return $this->jsonError('Vui lòng chọn mã gói giao diện cần kích hoạt.', 422, 'missing_code');
+        }
+
+        try {
+            $res = $this->themePackageService->activate($code, $target);
+            if (function_exists('adminLog')) {
+                adminLog('theme_activate', $code . ':' . $target);
+            }
+
+            $themeName = (string)($res['theme']['name'] ?? $code);
+            return $this->json($this->buildStatePayload() + [
+                'ok' => true,
+                'item' => $res['theme'] ?? null,
+                'message' => "Đã kích hoạt giao diện '{$themeName}'.",
+            ]);
+        } catch (InvalidArgumentException $e) {
+            return $this->jsonError($e->getMessage(), 422, 'validation_error');
+        } catch (RuntimeException $e) {
+            return $this->jsonError($e->getMessage(), 400, 'theme_error');
+        } catch (Throwable $e) {
+            report($e);
+            return $this->jsonError('Không thể kích hoạt gói giao diện.', 500, 'server_error');
+        }
+    }
+
+    /**
+     * Lưu cấu hình nhanh kiểu Xboard (`configs` -> `pt_theme_cfg_<code>`) cho một gói giao diện.
+     */
+    public function savePackageConfig(Request $request): JsonResponse
+    {
+        if ($denied = $this->guardAdmin($request)) {
+            return $denied;
+        }
+
+        $payload = $this->mergedInput($request);
+        $code = strtolower(trim((string)($payload['code'] ?? '')));
+        if ($code === '') {
+            return $this->jsonError('Mã gói giao diện không hợp lệ.', 422, 'missing_code');
+        }
+
+        $values = $payload['config'] ?? $payload['values'] ?? $payload['config_values'] ?? [];
+        if (is_string($values)) {
+            $values = json_decode($values, true) ?: [];
+        }
+        if (!is_array($values)) {
+            return $this->jsonError('Dữ liệu cấu hình giao diện không hợp lệ.', 422, 'invalid_config');
+        }
+
+        try {
+            $savedValues = $this->themePackageService->saveThemeConfig($code, $values);
+            if (function_exists('adminLog')) {
+                adminLog('theme_pkg_config', $code);
+            }
+
+            return $this->json($this->buildStatePayload() + [
+                'ok' => true,
+                'code' => $code,
+                'config_values' => $savedValues,
+                'message' => "Đã lưu cấu hình cho giao diện '{$code}'.",
+            ]);
+        } catch (InvalidArgumentException $e) {
+            return $this->jsonError($e->getMessage(), 422, 'validation_error');
+        } catch (RuntimeException $e) {
+            return $this->jsonError($e->getMessage(), 400, 'theme_error');
+        } catch (Throwable $e) {
+            report($e);
+            return $this->jsonError('Không thể lưu cấu hình gói giao diện.', 500, 'server_error');
+        }
+    }
+
+    /**
+     * Tải lên gói giao diện định dạng `.zip` (tối đa 25 MB), kiểm duyệt bảo mật và cài vào `storage/theme/<code>`.
+     */
+    public function uploadPackage(Request $request): JsonResponse
+    {
+        if ($denied = $this->guardAdmin($request)) {
+            return $denied;
+        }
+
+        $file = $request->file('file') ?? $request->file('theme');
+        if (is_array($file)) {
+            $file = $file[0] ?? null;
+        }
+        if (!$file || !$file->isValid()) {
+            return $this->jsonError('Vui lòng chọn tệp nén .zip của gói giao diện để tải lên.', 422, 'missing_file');
+        }
+
+        $ext = strtolower((string)$file->getClientOriginalExtension());
+        if ($ext !== 'zip') {
+            return $this->jsonError('Chỉ chấp nhận gói giao diện định dạng .zip.', 422, 'invalid_extension');
+        }
+
+        try {
+            $item = $this->themePackageService->installFromZip((string)$file->getRealPath());
+            if (function_exists('adminLog')) {
+                adminLog('theme_upload', (string)($item['code'] ?? ''));
+            }
+
+            return $this->json($this->buildStatePayload() + [
+                'ok' => true,
+                'item' => $item,
+                'theme' => $item,
+                'message' => "Đã cài đặt gói giao diện '" . ($item['name'] ?? $item['code'] ?? '') . "' thành công.",
+            ]);
+        } catch (InvalidArgumentException $e) {
+            return $this->jsonError($e->getMessage(), 422, 'invalid_package');
+        } catch (RuntimeException $e) {
+            return $this->jsonError($e->getMessage(), 400, 'upload_error');
+        } catch (Throwable $e) {
+            report($e);
+            return $this->jsonError('Lỗi khi giải nén gói giao diện.', 500, 'server_error');
+        }
+    }
+
+    /**
+     * Cài đặt mới hoặc cập nhật 1 chạm gói giao diện từ kho GitHub (`owner/repo`) hoặc URL HTTPS trực tiếp.
+     */
+    public function installFromUrl(Request $request): JsonResponse
+    {
+        if ($denied = $this->guardAdmin($request)) {
+            return $denied;
+        }
+
+        $payload = $this->mergedInput($request);
+        $url = trim((string)($payload['url'] ?? ''));
+        $code = trim((string)($payload['code'] ?? ''));
+
+        try {
+            $item = $this->themePackageService->installOrUpdateFromUrl($url, $code !== '' ? $code : null);
+            if (function_exists('adminLog')) {
+                adminLog('theme_install_url', (string)($item['code'] ?? $url));
+            }
+
+            return $this->json($this->buildStatePayload() + [
+                'ok' => true,
+                'item' => $item,
+                'theme' => $item,
+                'message' => "Đã tải và cập nhật giao diện '" . ($item['name'] ?? $item['code'] ?? '') . "' thành công.",
+            ]);
+        } catch (InvalidArgumentException $e) {
+            return $this->jsonError($e->getMessage(), 422, 'invalid_url');
+        } catch (RuntimeException $e) {
+            return $this->jsonError($e->getMessage(), 400, 'download_error');
+        } catch (Throwable $e) {
+            report($e);
+            return $this->jsonError('Không thể tải gói giao diện từ đường dẫn chỉ định.', 500, 'server_error');
+        }
+    }
+
+    /**
+     * Đóng gói cấu hình `portal_ui` + `landing_cfg` hiện tại thành tệp `.zip` chuẩn Levals Theme Pack để sao lưu / chia sẻ.
+     */
+    public function exportPackage(Request $request): JsonResponse
+    {
+        if ($denied = $this->guardAdmin($request)) {
+            return $denied;
+        }
+
+        $payload = $this->mergedInput($request);
+
+        try {
+            $exported = $this->themePackageService->exportCurrentAsZip([
+                'code' => $payload['code'] ?? 'custom_studio_theme',
+                'name' => $payload['name'] ?? 'Giao diện Tuỳ chỉnh',
+                'version' => $payload['version'] ?? '1.0.0',
+                'author' => $payload['author'] ?? 'Levals Studio',
+                'description' => $payload['description'] ?? '',
+                'update_url' => $payload['update_url'] ?? '',
+            ]);
+
+            if (function_exists('adminLog')) {
+                adminLog('theme_export', (string)$exported['code']);
+            }
+
+            return $this->json([
+                'ok' => true,
+                'filename' => $exported['filename'],
+                'zip_base64' => $exported['zip_base64'],
+                'code' => $exported['code'],
+                'message' => 'Đã đóng gói giao diện hiện tại thành tệp .zip.',
+            ]);
+        } catch (InvalidArgumentException $e) {
+            return $this->jsonError($e->getMessage(), 422, 'validation_error');
+        } catch (Throwable $e) {
+            report($e);
+            return $this->jsonError('Không thể xuất gói giao diện.', 500, 'server_error');
+        }
+    }
+
+    /**
+     * Xoá một gói giao diện tự cài khỏi `storage/theme/<code>`.
+     */
+    public function deletePackage(Request $request): JsonResponse
+    {
+        if ($denied = $this->guardAdmin($request)) {
+            return $denied;
+        }
+
+        $payload = $this->mergedInput($request);
+        $code = strtolower(trim((string)($payload['code'] ?? $request->query('code', ''))));
+        if ($code === '') {
+            return $this->jsonError('Mã gói giao diện không hợp lệ.', 422, 'missing_code');
+        }
+
+        try {
+            $this->themePackageService->deleteTheme($code);
+            if (function_exists('adminLog')) {
+                adminLog('theme_delete', $code);
+            }
+
+            return $this->json($this->buildStatePayload() + [
+                'ok' => true,
+                'code' => $code,
+                'message' => "Đã xoá gói giao diện '{$code}'.",
+            ]);
+        } catch (InvalidArgumentException $e) {
+            return $this->jsonError($e->getMessage(), 422, 'validation_error');
+        } catch (RuntimeException $e) {
+            return $this->jsonError($e->getMessage(), 400, 'theme_error');
+        } catch (Throwable $e) {
+            report($e);
+            return $this->jsonError('Không thể xoá gói giao diện.', 500, 'server_error');
+        }
+    }
+
+    /**
+     * Dựng dữ liệu phản hồi đầy đủ gồm `landing_cfg`, `portal_ui`, `landing_meta`, `meta`, `themes` và `active_theme`.
      *
      * @return array<string, mixed>
      */
@@ -188,6 +458,8 @@ class ThemeController extends Controller
             'portal_ui' => $portalUi,
             'landing_meta' => $landingMeta,
             'meta' => $uiMeta,
+            'themes' => $this->themePackageService->listThemes(),
+            'active_theme' => $this->themePackageService->getActiveState(),
         ];
     }
 
@@ -322,6 +594,9 @@ class ThemeController extends Controller
      */
     protected function json(array $data, int $status = 200): JsonResponse
     {
+        if (isset($data['message']) && is_string($data['message']) && function_exists('srvT')) {
+            $data['message'] = srvT($data['message']);
+        }
         return new JsonResponse($data, $status, [], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     }
 

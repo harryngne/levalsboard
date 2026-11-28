@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" fill="none">
+  <defs>
+    <linearGradient id="ig_bg" x1="30" y1="280" x2="370" y2="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F58529"/>
+      <stop offset="35%" stop-color="#DD2A7B"/>
+      <stop offset="72%" stop-color="#8134AF"/>
+      <stop offset="100%" stop-color="#515BD4"/>
+    </linearGradient>
+    <linearGradient id="ig_glyph" x1="154" y1="196" x2="246" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F58529"/>
+      <stop offset="45%" stop-color="#DD2A7B"/>
+      <stop offset="100%" stop-color="#515BD4"/>
+    </linearGradient>
+    <filter id="sh_ig" x="110" y="60" width="180" height="188" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000" flood-opacity="0.25"/>
+    </filter>
+  </defs>
+  <rect width="400" height="300" fill="url(#ig_bg)"/>
+  <circle cx="325" cy="55" r="95" fill="#fff" fill-opacity="0.1"/>
+  <g filter="url(#sh_ig)">
+    <rect x="136" y="86" width="128" height="128" rx="34" fill="#ffffff"/>
+  </g>
+  <rect x="163" y="113" width="74" height="74" rx="21" stroke="url(#ig_glyph)" stroke-width="7.5"/>
+  <circle cx="200" cy="150" r="17.5" stroke="url(#ig_glyph)" stroke-width="7.5"/>
+  <circle cx="220.5" cy="129.5" r="5" fill="#DD2A7B"/>
+</svg>

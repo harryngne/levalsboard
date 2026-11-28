@@ -10,7 +10,9 @@ const PT_SHOP_IMG_RE = '/^prod-[a-f0-9]{16}\.(webp|png|jpg)$/';
 function ptShopImg(?string $v): string {
     $v = (string)$v;
     if (str_starts_with($v, 'upload:')) { $f = substr($v, 7); return preg_match(PT_SHOP_IMG_RE, $f) ? '/api/v1/portal/shop/img?f=' . rawurlencode($f) : ''; }
+    if (str_starts_with($v, 'preset:')) { $f = substr($v, 7); return preg_match('/^[a-z0-9_-]{1,32}\.(svg|webp|png)$/', $f) ? '/icons/shop/' . $f : ''; }
     if (str_starts_with($v, 'url:')) return substr($v, 4);
+    if (preg_match('#^/icons/shop/[a-z0-9_-]{1,32}\.(svg|webp|png)$#', $v)) return $v;
     return '';
 }
 function ptShopImgDrop(?string $v): void { $v = (string)$v; if (str_starts_with($v, 'upload:') && preg_match(PT_SHOP_IMG_RE, $f = substr($v, 7))) @unlink(ptBgDir() . '/' . $f); }
@@ -143,10 +145,19 @@ function ptShopAdminRoute(string $action): void {
         $price = max(0, (int)($in['price'] ?? 0)); $old = isset($in['price_old']) && $in['price_old'] !== '' && $in['price_old'] !== null ? max(0, (int)$in['price_old']) : null;
         $cat = (int)($in['cat_id'] ?? 0) ?: null; if ($cat) { $c = db()->prepare('SELECT COUNT(*) FROM pt_shop_cats WHERE id = ?'); $c->execute([$cat]); if (!(int)$c->fetchColumn()) fail('Danh mục không tồn tại.'); }
         $img = trim((string)($in['image'] ?? ''));
-        if ($img !== '' && !str_starts_with($img, 'upload:')) { if (!preg_match('#^https://[^\s"\'<>]{4,290}$#', $img)) fail('Link ảnh phải bắt đầu bằng https://'); $img = 'url:' . $img; }
+        if ($img !== '' && !str_starts_with($img, 'upload:') && !str_starts_with($img, 'preset:')) {
+            if (preg_match('#^(?:/icons)?/shop/([a-z0-9_-]{1,32}\.(?:svg|webp|png))$#', $img, $m)) {
+                $img = 'preset:' . $m[1];
+            } elseif (preg_match('#^https://[^\s"\'<>]{4,290}$#', $img)) {
+                $img = 'url:' . $img;
+            } else {
+                fail('Link ảnh phải bắt đầu bằng https:// hoặc chọn logo có sẵn.');
+            }
+        }
+        if (str_starts_with($img, 'preset:') && !preg_match('/^[a-z0-9_-]{1,32}\.(svg|webp|png)$/', substr($img, 7))) fail('Ảnh mẫu không hợp lệ.');
         if (str_starts_with($img, 'upload:') && !preg_match(PT_SHOP_IMG_RE, substr($img, 7))) fail('Ảnh không hợp lệ.');
         $min = max(1, (int)($in['min_qty'] ?? 1)); $max = max($min, min(1000, (int)($in['max_qty'] ?? 10)));
-        $v = [$cat, $name, mb_substr(trim((string)($in['summary'] ?? '')), 0, 200) ?: null, mb_substr((string)($in['body'] ?? ''), 0, 20000) ?: null, $img ?: null, $price, $old,
+        $v = [$cat, $name, mb_substr(trim((string)($in['summary'] ?? '')), 0, 200) ?: null, mb_substr((string)($in['body'] ?? ''), 0, 60000) ?: null, $img ?: null, $price, $old,
             ($in['delivery'] ?? '') === 'manual' ? 'manual' : 'stock', $min, $max, mb_substr(trim((string)($in['badge'] ?? '')), 0, 20) ?: null, !empty($in['need_note']) ? 1 : 0,
             mb_substr(trim((string)($in['note_label'] ?? '')), 0, 80) ?: null, !empty($in['show']) ? 1 : 0, (int)($in['sort'] ?? 0)];
         if ($id) {

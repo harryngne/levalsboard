@@ -69,7 +69,15 @@ if (function_exists('pcntl_async_signals')) {
 $say('Levals VPN: ' . implode(', ', array_keys($jobs)));
 $start('octane');
 foreach ($jobs as $n => $j) if ($n !== 'octane') $next[$n] = time() + ($j['delay'] ?? 2);
+$lastTrim = 0;
 while (!$quit) {
+    if (time() - $lastTrim >= 60) {
+        $lastTrim = time();
+        clearstatcache();
+        foreach (glob("$logs/*.log") ?: [] as $lf) {
+            if (@filesize($lf) > 20 * 1048576 && ($fh = @fopen($lf, 'c+'))) { @ftruncate($fh, 0); @fclose($fh); }
+        }
+    }
     foreach ($jobs as $n => $j) {
         if (isset($procs[$n])) {
             $st = proc_get_status($procs[$n]);

@@ -8,7 +8,7 @@
  */
 declare(strict_types=1);
 
-const SCHEMA_VERSION = 23;   // tăng mỗi khi thêm file trong database/migrations
+const SCHEMA_VERSION = 24;   // tăng mỗi khi thêm file trong database/migrations
 require_once __DIR__ . '/core.php';
 require_once __DIR__ . '/vpn_import.php';
 
@@ -113,15 +113,20 @@ function migrate(PDO $pdo): void {
         $v = $pdo->query("SELECT v FROM settings WHERE k = 'vpn_schema'")->fetchColumn();
         if ((int)$v >= SCHEMA_VERSION) return;
     } catch (PDOException $e) {}
-    $lock = fopen(storage_path('framework/vpn-migrate.lock'), 'c');
-    if ($lock) flock($lock, LOCK_EX);
+    $lock = @fopen(storage_path('framework/vpn-migrate.lock'), 'c');
+    if ($lock) @flock($lock, LOCK_EX);
     try {
         try { $v = $pdo->query("SELECT v FROM settings WHERE k = 'vpn_schema'")->fetchColumn(); if ((int)$v >= SCHEMA_VERSION) return; } catch (PDOException $e) {}
         $code = \Illuminate\Support\Facades\Artisan::call('migrate', ['--force' => true]);
-        if ($code !== 0) throw new RuntimeException('migrate lỗi: ' . \Illuminate\Support\Facades\Artisan::output());
+        if ($code !== 0) {
+            error_log('[vpn] migrate warning: ' . \Illuminate\Support\Facades\Artisan::output());
+            return;
+        }
         $u = $pdo->prepare("UPDATE settings SET v = ? WHERE k = 'vpn_schema'"); $u->execute([(string)SCHEMA_VERSION]);
         if ($u->rowCount() === 0) $pdo->prepare("INSERT INTO settings (k, v) VALUES ('vpn_schema', ?)")->execute([(string)SCHEMA_VERSION]);
-    } finally { if ($lock) { flock($lock, LOCK_UN); fclose($lock); } }
+    } catch (Throwable $e) {
+        error_log('[vpn] migrate error: ' . $e->getMessage());
+    } finally { if ($lock) { @flock($lock, LOCK_UN); @fclose($lock); } }
 }
 
 /* ---------------- Việc định kỳ (vpn:tick mỗi 5 giây) ---------------- */
@@ -163,7 +168,7 @@ function vpn_dispatch(string $action): never {
             if (!vpnOwner()) fail('Chỉ chủ trang mới đổi được đường dẫn quản trị.', 403);
             $p = strtolower(trim(lstr('path', 40), '/ '));
             if (!preg_match('/^[a-z0-9][a-z0-9-]{2,39}$/', $p)) fail('Đường dẫn chỉ gồm chữ thường, số, gạch ngang (3–40 ký tự).');
-            if ($p === ptPath() || in_array($p, ['api', 'assets', 's', 'up', 'icons', 'fonts', 'clients', 'index.html', 'admin.html', 'portal.html'], true)) fail('Đường dẫn này đã được dùng.');
+            if ($p === ptPath() || in_array($p, ['api', 'assets', 's', 'up', 'theme', 'icons', 'fonts', 'clients', 'index.html', 'admin.html', 'portal.html'], true)) fail('Đường dẫn này đã được dùng.');
             setSetting('admin_path', $p); adminLog('admin_path', $p);
             out(['ok' => true, 'path' => $p]);
         default:
@@ -205,15 +210,22 @@ function vpn_dispatch(string $action): never {
                 };
                 if ($res) throw new \App\Core\ApiResponse($res);
             }
-            if (str_starts_with($action, 'admin_theme_')) {
+            if (str_starts_with($action, 'admin_theme')) {
                 requireAdmin();
-                if ($action !== 'admin_theme_get') requirePost(); else session_write_close_compat();
+                if (!in_array($action, ['admin_theme_get', 'admin_themes_list'], true)) requirePost(); else session_write_close_compat();
                 $ctl = app(\App\Http\Controllers\V2\Admin\ThemeController::class);
                 $req = request();
                 $res = match ($action) {
                     'admin_theme_get' => $ctl->show($req),
                     'admin_theme_save' => $ctl->save($req),
                     'admin_theme_reset' => $ctl->reset($req),
+                    'admin_themes_list' => $ctl->listPackages($req),
+                    'admin_theme_activate' => $ctl->activatePackage($req),
+                    'admin_theme_pkg_config' => $ctl->savePackageConfig($req),
+                    'admin_theme_upload' => $ctl->uploadPackage($req),
+                    'admin_theme_install_url' => $ctl->installFromUrl($req),
+                    'admin_theme_export' => $ctl->exportPackage($req),
+                    'admin_theme_delete' => $ctl->deletePackage($req),
                     default => null,
                 };
                 if ($res) throw new \App\Core\ApiResponse($res);

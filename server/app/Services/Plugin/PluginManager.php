@@ -277,6 +277,8 @@ class PluginManager
                 $configValues[$cfgKey] = $cfgItem['value'] ?? null;
             }
 
+            $bundledThemes = $this->scanBundledThemes($path, $localVersion);
+
             $list[] = [
                 'code' => $code,
                 'name' => (string)($manifest['name'] ?? $code),
@@ -300,10 +302,56 @@ class PluginManager
                 'config' => $configSchema,
                 'values' => $configValues,
                 'readme' => $readme,
+                'themes_count' => count($bundledThemes),
+                'themes' => $bundledThemes,
             ];
         }
 
         return $list;
+    }
+
+    /**
+     * Quét danh sách gói giao diện đính kèm bên trong thư mục `themes/` của một plugin.
+     *
+     * @return array<int, array{code: string, name: string, version: string}>
+     */
+    protected function scanBundledThemes(string $pluginPath, string $fallbackVersion = '1.0.0'): array
+    {
+        $themesDir = rtrim($pluginPath, '/\\') . '/themes';
+        if (!is_dir($themesDir) || is_link($themesDir)) {
+            return [];
+        }
+
+        $bundled = [];
+        $entries = @scandir($themesDir) ?: [];
+        sort($entries);
+
+        foreach ($entries as $entry) {
+            if ($entry === '.' || $entry === '..' || $entry[0] === '.') {
+                continue;
+            }
+            $tDir = $themesDir . '/' . $entry;
+            if (!is_dir($tDir) || is_link($tDir) || !is_file($tDir . '/config.json')) {
+                continue;
+            }
+            $raw = @file_get_contents($tDir . '/config.json');
+            $json = is_string($raw) && $raw !== '' ? json_decode($raw, true) : null;
+            if (!is_array($json)) {
+                continue;
+            }
+            $tCode = strtolower(trim((string)($json['code'] ?? $entry)));
+            $tCode = preg_replace('/[^a-z0-9_-]/', '', $tCode) ?? '';
+            if ($tCode === '') {
+                continue;
+            }
+            $bundled[] = [
+                'code' => $tCode,
+                'name' => (string)($json['name'] ?? Str::headline($tCode)),
+                'version' => (string)($json['version'] ?? $fallbackVersion),
+            ];
+        }
+
+        return $bundled;
     }
 
     /**
@@ -691,6 +739,15 @@ class PluginManager
             $this->initializeEnabledPlugins();
         }
 
+        // Nếu plugin đi kèm gói giao diện và có theme đang active, tự động đồng bộ bản mới ngay lập tức
+        if (is_dir($path . '/themes') && class_exists(\App\Services\ThemePackageService::class)) {
+            try {
+                app(\App\Services\ThemePackageService::class)->refreshIfActiveFromPlugin($code);
+            } catch (Throwable $e) {
+                Log::warning("[PluginManager] Cảnh báo khi làm mới theme từ plugin '{$code}': " . $e->getMessage());
+            }
+        }
+
         return $this->findPluginInfo($code) ?? [];
     }
 
@@ -958,7 +1015,10 @@ class PluginManager
                 'version' => (string)($manifest['version'] ?? '1.0.0'),
             ];
         } finally {
-            @$zip->close();
+            try {
+                $zip->close();
+            } catch (Throwable) {
+            }
             if (is_dir($stagingDir)) {
                 File::deleteDirectory($stagingDir);
             }

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" fill="none">
+  <defs>
+    <linearGradient id="bg_tw" x1="0" y1="0" x2="400" y2="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#334155"/>
+      <stop offset="52%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#020617"/>
+    </linearGradient>
+    <radialGradient id="glow_tw" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(115 70) rotate(35) scale(230 180)">
+      <stop stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="sh_tw" x="110" y="60" width="180" height="188" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.24"/>
+    </filter>
+  </defs>
+  <rect width="400" height="300" fill="url(#bg_tw)"/>
+  <rect width="400" height="300" fill="url(#glow_tw)"/>
+  <circle cx="330" cy="45" r="95" fill="#ffffff" fill-opacity="0.07"/>
+  <circle cx="65" cy="265" r="110" fill="#000000" fill-opacity="0.08"/>
+  <g filter="url(#sh_tw)">
+    <rect x="136" y="86" width="128" height="128" rx="34" fill="#ffffff"/>
+    <rect x="136.75" y="86.75" width="126.5" height="126.5" rx="33.25" stroke="#ffffff" stroke-opacity="0.24" stroke-width="1.5"/>
+  </g>
+  <path d="M219.8 118h11.3l-24.7 28.2L235.5 184h-22.8l-17.8-23.3L174.5 184h-11.3l26.4-30.2L161.8 118h23.4l16.1 21.3L219.8 118zm-4 59.3h6.3L181.5 124.5h-6.7l41 52.8z" fill="#0F172A"/>
+</svg>

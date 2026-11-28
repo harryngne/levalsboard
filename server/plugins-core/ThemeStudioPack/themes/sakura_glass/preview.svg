@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" fill="none">
+  <defs>
+    <linearGradient id="sbg" x1="0" y1="0" x2="640" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1f1629"/>
+      <stop offset="50%" stop-color="#2e1035"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
+    </linearGradient>
+    <linearGradient id="sakura" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f43f5e"/>
+      <stop offset="100%" stop-color="#a855f7"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" rx="24" fill="url(#sbg)"/>
+  <circle cx="140" cy="80" r="120" fill="#f43f5e" fill-opacity="0.22"/>
+  <circle cx="520" cy="110" r="140" fill="#a855f7" fill-opacity="0.22"/>
+  <rect x="48" y="32" width="544" height="132" rx="26" fill="#ffffff" fill-opacity="0.08" stroke="#f43f5e" stroke-opacity="0.35"/>
+  <rect x="78" y="58" width="136" height="12" rx="6" fill="#fb7185"/>
+  <rect x="78" y="82" width="280" height="20" rx="10" fill="#fff1f2"/>
+  <rect x="78" y="116" width="124" height="28" rx="14" fill="url(#sakura)"/>
+  <rect x="48" y="182" width="262" height="110" rx="24" fill="#ffffff" fill-opacity="0.07" stroke="#ffffff" stroke-opacity="0.14"/>
+  <rect x="330" y="182" width="262" height="110" rx="24" fill="#ffffff" fill-opacity="0.07" stroke="#ffffff" stroke-opacity="0.14"/>
+  <rect x="190" y="310" width="260" height="34" rx="17" fill="#ffffff" fill-opacity="0.14" stroke="#f43f5e" stroke-opacity="0.4"/>
+  <circle cx="226" cy="327" r="8" fill="#f43f5e"/>
+  <circle cx="266" cy="327" r="8" fill="#a855f7"/>
+  <circle cx="306" cy="327" r="8" fill="#fdf2f8" fill-opacity="0.6"/>
+  <circle cx="346" cy="327" r="8" fill="#fdf2f8" fill-opacity="0.6"/>
+  <circle cx="386" cy="327" r="8" fill="#fdf2f8" fill-opacity="0.6"/>
+</svg>

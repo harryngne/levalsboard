@@ -4,6 +4,8 @@
 /server/vendor/
 /server/storage/logs/*
 !/server/storage/logs/.gitkeep
+/server/storage/theme/*
+!/server/storage/theme/.gitkeep
 /server/storage/app/vpn/*
 !/server/storage/app/vpn/.gitkeep
 !/server/storage/app/vpn/uploads

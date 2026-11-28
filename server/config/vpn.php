@@ -1,7 +1,7 @@
 <?php
 /* Cấu hình Levals VPN (đọc qua "global $CFG"). Mọi giá trị đặt trong .env. */
 return [
-    'db_driver' => env('VPN_DB', env('DB_CONNECTION', 'mysql')),   // mysql (mặc định) | sqlite
+    'db_driver' => env('VPN_DB') ?: (env('DB_CONNECTION') ?: ((env('DB_PASSWORD') === null && is_file(storage_path('app/vpn/vpn.sqlite'))) ? 'sqlite' : 'mysql')),   // mysql (mặc định) | sqlite
     'mysql' => [
         'host' => env('DB_HOST', '127.0.0.1'), 'port' => (int)env('DB_PORT', 3306),
         'database' => env('DB_DATABASE', 'levals_vpn'), 'user' => env('DB_USERNAME', 'levals_vpn'), 'password' => env('DB_PASSWORD', ''),

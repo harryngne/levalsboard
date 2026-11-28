@@ -65,6 +65,8 @@ cp -a "$REPO/server/composer.json" "$STATE/composer.json.prev"
 F="$APP/bin/frankenphp"; [ -x "$F" ] || F="$SRV/frankenphp"
 asw(){ if command -v sudo >/dev/null; then sudo -u "$WEBUSER" "$@"; else runuser -u "$WEBUSER" -- "$@"; fi; }
 (cd "$SRV" && asw "$F" php-cli artisan migrate --force --no-interaction 2>&1 | grep -vE "^\s*$|Nothing to migrate|INFO" | tail -5) || log "migrate warning"
+chown -R "$WEBUSER:$WEBUSER" "$SRV/storage" "$SRV/bootstrap/cache" 2>/dev/null || true
+chmod -R a+rw "$SRV/storage/logs" 2>/dev/null || true
 
 restart_app
 if healthy; then

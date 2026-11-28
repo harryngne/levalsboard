@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" fill="none">
+  <defs>
+    <linearGradient id="bg_ap" x1="0" y1="0" x2="400" y2="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#334155"/>
+      <stop offset="52%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <radialGradient id="glow_ap" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(115 70) rotate(35) scale(230 180)">
+      <stop stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="sh_ap" x="110" y="60" width="180" height="188" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.24"/>
+    </filter>
+  </defs>
+  <rect width="400" height="300" fill="url(#bg_ap)"/>
+  <rect width="400" height="300" fill="url(#glow_ap)"/>
+  <circle cx="330" cy="45" r="95" fill="#ffffff" fill-opacity="0.07"/>
+  <circle cx="65" cy="265" r="110" fill="#000000" fill-opacity="0.08"/>
+  <g filter="url(#sh_ap)">
+    <rect x="136" y="86" width="128" height="128" rx="34" fill="#ffffff"/>
+    <rect x="136.75" y="86.75" width="126.5" height="126.5" rx="33.25" stroke="#ffffff" stroke-opacity="0.24" stroke-width="1.5"/>
+  </g>
+  <path d="M216.9 162.8c-.1-8.9 7.3-13.2 7.6-13.4-4.2-6.1-10.6-6.9-12.9-7-5.5-.6-10.7 3.2-13.5 3.2-2.8 0-7.1-3.1-11.7-3.1-6 .1-11.5 3.5-14.6 8.9-6.2 10.8-1.6 26.8 4.5 35.5 3 4.3 6.5 9.1 11.1 8.9 4.5-.2 6.2-2.9 11.6-2.9 5.4 0 6.9 2.9 11.7 2.8 4.8-.1 7.9-4.4 10.8-8.7 3.4-5 4.8-9.8 4.9-10.1-.1-.1-9.4-3.6-9.5-14.1zm-8.9-26.2c2.5-3 4.1-7.1 3.7-11.3-3.5.1-7.8 2.4-10.3 5.3-2.2 2.6-4.2 6.8-3.7 10.9 4 .3 7.9-2 10.3-4.9z" fill="#0F172A" transform="translate(0 -7) scale(0.96)"/>
+</svg>

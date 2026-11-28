@@ -71,7 +71,7 @@ class ApiController extends Controller
         }
         try {
             if (class_exists(\App\Services\Plugin\PluginManager::class)) {
-                try { app(\App\Services\Plugin\PluginManager::class)->initializeEnabledPlugins(); } catch (\Throwable $pe) { report($pe); }
+                try { app(\App\Services\Plugin\PluginManager::class)->initializeEnabledPlugins(); } catch (\Throwable $pe) { try { report($pe); } catch (\Throwable $_) {} }
             }
             vpn_dispatch($op);
             $res = new JsonResponse(['error' => ['code' => 'no_response', 'message' => 'Thao tác không trả kết quả.']], 500);
@@ -85,11 +85,11 @@ class ApiController extends Controller
             $first = (string)(collect($ve->errors())->flatten()->first() ?: 'Dữ liệu gửi lên không hợp lệ.');
             $res = new JsonResponse(['error' => $first, 'code' => 'unprocessable'], 422);
         } catch (\PDOException $e) {
-            report($e);
+            try { report($e); } catch (\Throwable $_) { error_log('[vpn] ' . $e->getMessage()); }
             $res = new JsonResponse(['error' => 'Lỗi cơ sở dữ liệu. Kiểm tra lại cấu hình.'], 500);
         } catch (\Throwable $e) {
             // Không bao giờ trả chi tiết lỗi (đường dẫn file, stack trace) cho người gọi — chỉ ghi log máy chủ
-            report($e);
+            try { report($e); } catch (\Throwable $_) { error_log('[vpn] ' . $e->getMessage()); }
             $res = new JsonResponse(['error' => 'Máy chủ gặp lỗi, thử lại sau.', 'code' => 'server_error'], 500);
         }
         if ($rest) $res = $this->restify($res);
