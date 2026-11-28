@@ -469,6 +469,7 @@ function ptPlanRow(array $r): array {
     $r['prices'] = $basePrices;
     $r['currency_prices'] = $curPrices;
     $r['show'] = (bool)$r['show_plan']; $r['renew'] = (bool)$r['renew']; unset($r['show_plan']);
+    $r['discount'] = max(0, min(99, (int)($r['discount'] ?? 0)));   // % giảm giá hiển thị trên thẻ gói
     return $r;
 }
 function ptPlan(int $id): ?array { $s = db()->prepare('SELECT * FROM pt_plans WHERE id = ?'); $s->execute([$id]); $r = $s->fetch(); return $r ? ptPlanRow($r) : null; }
@@ -1259,7 +1260,8 @@ function ptAccOut(array $a): array {
         'telegram' => $a['tg_id'] ? ($a['tg_name'] ?: 'Telegram') : null, 'google' => (bool)$a['google_sub'], 'apple' => (bool)($a['apple_sub'] ?? null), 'two_factor' => function_exists('ptHas2fa') && ptHas2fa($a), 'remind_checkin' => (bool)($a['remind_checkin'] ?? 1), 'has_password' => $a['pass_hash'] !== null,
         'created_at' => iso($a['created_at']), 'unread' => (int)$c->fetchColumn(), 'role' => $a['role'] ?? 'user', 'withdraw_lock' => (bool)($a['withdraw_lock'] ?? false), 'totp_on' => !empty($a['totp_on']), 'cashable' => min((int)$a['balance'], max(0, (int)($a['cashable'] ?? 0))),
         'admin_url' => ($a['role'] ?? 'user') === 'admin' ? '/' . adminPath() : null,
-        'pending_topups' => (int)(function () use ($a) { $p = db()->prepare("SELECT COUNT(*) FROM pt_topups WHERE account_id = ? AND status = 'pending'"); $p->execute([$a['id']]); return $p->fetchColumn(); })()];   // 11.30
+        'pending_topups' => (int)(function () use ($a) { $p = db()->prepare("SELECT COUNT(*) FROM pt_topups WHERE account_id = ? AND status = 'pending'"); $p->execute([$a['id']]); return $p->fetchColumn(); })(),
+        'cart_count' => (int)(function () use ($a) { try { $p = db()->prepare('SELECT COALESCE(SUM(qty),0) FROM pt_cart WHERE account_id = ?'); $p->execute([$a['id']]); return $p->fetchColumn(); } catch (\Throwable $e) { return 0; } })()];   // giỏ hàng shop (badge)
 }
 function ptClients(): array {
     return array_map(fn($r) => ['id' => (int)$r['id'], 'name' => $r['name'], 'platforms' => array_values(array_filter(explode(',', (string)$r['platforms']))), 'scheme' => (string)$r['scheme'],
@@ -2000,13 +2002,13 @@ function ptPathError(string $p): ?string {
 const PT_KINDS = [
     'plan' => ['pt_plans', ['name' => 's80', 'content' => 't', 'group_id' => 'in', 'transfer_gb' => 'f', 'speed_limit' => 'i', 'device_limit' => 'i', 'tcp_limit' => 'i', 'reset_method' => 'e:purchase,default,first,none,year_first,year_purchase', 'capacity' => 'i', 'addon_gb' => 'f', 'price_addon' => 'm',
         'price_month' => 'm', 'price_quarter' => 'm', 'price_half_year' => 'm', 'price_year' => 'm', 'price_two_year' => 'm', 'price_three_year' => 'm', 'price_onetime' => 'm', 'price_reset' => 'm',
-        'currency' => 's8', 'prices_fx' => 't',
+        'currency' => 's8', 'prices_fx' => 't', 'discount' => 'i',
         'show_plan' => 'b', 'renew' => 'b', 'sort' => 'i']],
     'notice' => ['pt_notices', ['title' => 's160', 'body' => 't', 'img_url' => 's500', 'pinned' => 'b', 'popup' => 'b', 'top_bar' => 'b', 'show_notice' => 'b']],
     'doc' => ['pt_docs', ['category' => 's60', 'title' => 's160', 'body' => 't', 'sort' => 'i', 'show_doc' => 'b']],
     'client' => ['pt_clients', ['name' => 's60', 'platforms' => 's80', 'scheme' => 't', 'flag' => 'e:,clash,singbox,base64', 'download' => 's300', 'icon' => 's300', 'sort' => 'i', 'show_client' => 'b']],
     'coupon' => ['pt_coupons', ['code' => 's40', 'name' => 's80', 'percent' => 'i', 'amount' => 'i', 'max_uses' => 'i', 'per_user' => 'i', 'plan_ids' => 's200', 'periods' => 's200',
-        'starts_at' => 'd', 'ends_at' => 'd', 'show_coupon' => 'b']],
+        'starts_at' => 'd', 'ends_at' => 'd', 'show_coupon' => 'b', 'for_shop' => 'b']],
 ];
 function portalAdminRoute(string $action): void {
     $me = requireAdmin();
@@ -2040,7 +2042,7 @@ function portalAdminRoute(string $action): void {
             'notices' => ptNoticesOut(true), 'docs' => ptDocsOut(true), 'clients' => ptClients(),
             'coupons' => array_map(fn($c) => ['id' => (int)$c['id'], 'code' => $c['code'], 'name' => $c['name'], 'percent' => (int)$c['percent'], 'amount' => (int)$c['amount'], 'max_uses' => (int)$c['max_uses'],
                 'per_user' => (int)$c['per_user'], 'plan_ids' => array_values(array_filter(array_map('intval', explode(',', (string)$c['plan_ids'])))), 'periods' => array_values(array_filter(explode(',', (string)$c['periods']))),
-                'starts_at' => iso($c['starts_at']), 'ends_at' => iso($c['ends_at']), 'uses' => (int)$c['uses'], 'show' => (bool)$c['show_coupon']], db()->query('SELECT * FROM pt_coupons ORDER BY id DESC')->fetchAll()),
+                'starts_at' => iso($c['starts_at']), 'ends_at' => iso($c['ends_at']), 'uses' => (int)$c['uses'], 'show' => (bool)$c['show_coupon'], 'for_shop' => (bool)($c['for_shop'] ?? false)], db()->query('SELECT * FROM pt_coupons ORDER BY id DESC')->fetchAll()),
             'invites' => array_map(fn($c) => ['id' => (int)$c['id'], 'code' => $c['code'], 'uses' => (int)$c['uses'], 'max_uses' => (int)$c['max_uses'], 'expires_at' => iso($c['expires_at']), 'note' => $c['note'], 'created_at' => iso($c['created_at'])],
                 db()->query('SELECT * FROM pt_invites WHERE account_id IS NULL ORDER BY id DESC')->fetchAll())]);
 

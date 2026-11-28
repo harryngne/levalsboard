@@ -32,7 +32,7 @@ function ptProductOut(array $p, array $stock, bool $admin = false): array {
 function ptShopOrderOut(array $o, bool $admin = false): array {
     $r = ['id' => (int)$o['id'], 'trade_no' => $o['trade_no'], 'product_id' => $o['product_id'] === null ? null : (int)$o['product_id'], 'product' => $o['product_name'], 'qty' => (int)$o['qty'],
         'price' => (int)$o['price'], 'total' => (int)$o['total'], 'status' => $o['status'], 'delivered' => $o['delivered'] !== null ? (json_decode((string)$o['delivered'], true) ?: []) : [],
-        'note' => (string)$o['note'], 'admin_note' => (string)$o['admin_note'], 'created_at' => iso($o['created_at']), 'done_at' => iso($o['done_at'])];
+        'note' => (string)$o['note'], 'admin_note' => (string)$o['admin_note'], 'cart_no' => $o['cart_no'] ?? null, 'created_at' => iso($o['created_at']), 'done_at' => iso($o['done_at'])];
     if ($admin) $r += ['account_id' => (int)$o['account_id'], 'email' => $o['email'] ?? null];
     return $r;
 }
@@ -82,6 +82,104 @@ function ptShopBuy(array $a, int $pid, int $qty, string $note): array {
     return ptShopOrderOut($s->fetch());
 }
 
+/* ---------- Giỏ hàng máy chủ (theo tài khoản, như Shopee) ---------- */
+function ptCartRows(int $aid): array {
+    $s = db()->prepare('SELECT product_id, qty, note FROM pt_cart WHERE account_id = ? ORDER BY id'); $s->execute([$aid]);
+    return array_map(fn($r) => ['product_id' => (int)$r['product_id'], 'qty' => (int)$r['qty'], 'note' => (string)($r['note'] ?? '')], $s->fetchAll());
+}
+/** Giới hạn số lượng theo min/max/kho; null nếu sản phẩm không còn bán. */
+function ptCartClampProduct(int $pid, int $qty): ?array {
+    $p = db()->prepare('SELECT * FROM pt_products WHERE id = ? AND show_product = 1'); $p->execute([$pid]); $p = $p->fetch();
+    if (!$p) return null;
+    if ($p['cat_id'] !== null) { $c = db()->prepare('SELECT show_cat FROM pt_shop_cats WHERE id = ?'); $c->execute([$p['cat_id']]); if ((string)$c->fetchColumn() === '0') return null; }
+    $min = max(1, (int)$p['min_qty']); $cap = max($min, (int)$p['max_qty']);
+    if ($p['delivery'] === 'stock') $cap = min($cap, max(0, ptStockLeft($pid)));
+    return ['p' => $p, 'min' => $min, 'cap' => $cap, 'qty' => max($min, min(max($cap, 0), $qty))];
+}
+
+/** Số tiền giảm của mã cho cửa hàng (dùng lại pt_coupons, cờ for_shop; bỏ điều kiện gói/chu kỳ của VPN). */
+function ptShopCouponDiscount(array $c, array $a, int $total): int {
+    if (!(int)($c['for_shop'] ?? 0)) fail('Mã giảm giá không dùng cho cửa hàng.');
+    if (!(int)$c['show_coupon']) fail('Mã giảm giá đã ngừng.');
+    if ($c['starts_at'] && strtotime($c['starts_at'] . ' UTC') > time()) fail('Mã giảm giá chưa tới ngày dùng.');
+    if ($c['ends_at'] && strtotime($c['ends_at'] . ' UTC') < time()) fail('Mã giảm giá đã hết hạn.');
+    if ((int)$c['max_uses'] > 0 && (int)$c['uses'] >= (int)$c['max_uses']) fail('Mã giảm giá đã hết lượt.');
+    if ((int)$c['per_user'] > 0) { $s = db()->prepare('SELECT COUNT(*) FROM pt_coupon_uses WHERE coupon_id = ? AND account_id = ?'); $s->execute([$c['id'], $a['id']]); if ((int)$s->fetchColumn() >= (int)$c['per_user']) fail('Bạn đã dùng hết lượt của mã này.'); }
+    $d = (int)$c['percent'] > 0 ? (int)floor($total * min(100, (int)$c['percent']) / 100) : (int)$c['amount'];
+    return max(0, min($total, $d));
+}
+
+/** Giỏ hàng: mua TẤT CẢ sản phẩm trong giỏ máy chủ trong MỘT lần thanh toán — 1 lần trừ ví cho tổng, mỗi sản phẩm là 1 đơn con (chung cart_no), atomic. */
+function ptShopCheckout(array $a, string $coupon = ''): array {
+    $lines = [];
+    foreach (ptCartRows((int)$a['id']) as $it) {
+        $lines[] = ['pid' => (int)$it['product_id'], 'qty' => max(1, (int)$it['qty']), 'note' => (string)$it['note']];
+        if (count($lines) >= 50) break;
+    }
+    if (!$lines) fail('Giỏ hàng trống.');
+    $cartNo = gmdate('ymdHis') . random_int(100000, 999999);
+    // Kiểm tra & tính tổng TRƯỚC khi vào giao dịch
+    $plan = []; $total = 0;
+    foreach ($lines as $ln) {
+        $p = db()->prepare('SELECT * FROM pt_products WHERE id = ? AND show_product = 1'); $p->execute([$ln['pid']]); $p = $p->fetch();
+        if (!$p) fail('Một sản phẩm trong giỏ không còn bán — hãy xoá khỏi giỏ.', 404);
+        if ($p['cat_id'] !== null) { $c = db()->prepare('SELECT show_cat FROM pt_shop_cats WHERE id = ?'); $c->execute([$p['cat_id']]); if ((string)$c->fetchColumn() === '0') fail('Sản phẩm “' . $p['name'] . '” không còn bán.', 404); }
+        $min = max(1, (int)$p['min_qty']); $max = max($min, (int)$p['max_qty']);
+        if ($ln['qty'] < $min || $ln['qty'] > $max) fail('“' . $p['name'] . '”: số lượng mỗi đơn từ ' . $min . ' đến ' . $max . '.');
+        if ($p['need_note'] && trim($ln['note']) === '') fail('“' . $p['name'] . '”: vui lòng nhập ' . ($p['note_label'] ?: 'thông tin cần cho đơn hàng') . '.');
+        $stock = $p['delivery'] === 'stock';
+        if ($stock && ptStockLeft($ln['pid']) < $ln['qty']) fail('“' . $p['name'] . '” không đủ hàng — giảm số lượng hoặc xoá khỏi giỏ.');
+        $sub = (int)$p['price'] * $ln['qty']; $total += $sub;
+        $plan[] = ['p' => $p, 'qty' => $ln['qty'], 'note' => trim($ln['note']), 'stock' => $stock, 'sub' => $sub];
+    }
+    // Mã giảm giá cho cửa hàng (tuỳ chọn)
+    $discount = 0; $cpId = 0;
+    if ($coupon !== '') { $cc = ptCouponFind($coupon); if (!$cc) fail('Mã giảm giá không đúng.'); $discount = ptShopCouponDiscount($cc, $a, $total); $cpId = (int)$cc['id']; }
+    $pay = max(0, $total - $discount);
+    $pdo = db(); $pdo->beginTransaction();
+    $orders = []; $manual = [];
+    try {
+        $u = $pdo->prepare('UPDATE pt_accounts SET balance = balance - ?, updated_at = ? WHERE id = ? AND balance >= ?'); $u->execute([$pay, lnow(), $a['id'], $pay]);
+        if ($u->rowCount() !== 1) {
+            $pdo->rollBack(); $short = $pay - (int)(ptAcc((int)$a['id'])['balance'] ?? 0);
+            out(['error' => 'Số dư không đủ — cần nạp thêm ' . ptMoney(max(0, $short)) . '.', 'code' => 'need_topup', 'short' => max(0, $short)], 402);
+        }
+        foreach ($plan as $it) {
+            $p = $it['p']; $qty = $it['qty']; $pid = (int)$p['id'];
+            do { $no = gmdate('ymdHis') . random_int(100000, 999999); $e = $pdo->prepare('SELECT COUNT(*) FROM pt_shop_orders WHERE trade_no = ?'); $e->execute([$no]); } while ((int)$e->fetchColumn());
+            $pdo->prepare('INSERT INTO pt_shop_orders (trade_no, cart_no, account_id, product_id, product_name, qty, price, total, status, note, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+                ->execute([$no, $cartNo, $a['id'], $pid, $p['name'], $qty, (int)$p['price'], $it['sub'], 'pending', mb_substr($it['note'], 0, 500) ?: null, lnow()]);
+            $oid = (int)$pdo->lastInsertId();
+            if ($it['stock']) {
+                $ids = $pdo->prepare("SELECT id FROM pt_stock WHERE product_id = ? AND order_id IS NULL ORDER BY id LIMIT $qty"); $ids->execute([$pid]); $ids = $ids->fetchAll(PDO::FETCH_COLUMN);
+                $claim = $pdo->prepare('UPDATE pt_stock SET order_id = ?, sold_at = ? WHERE id = ? AND order_id IS NULL'); $got = 0;
+                foreach ($ids as $sid) { $claim->execute([$oid, lnow(), $sid]); $got += $claim->rowCount(); }
+                if ($got !== $qty) { $pdo->rollBack(); fail('“' . $p['name'] . '” vừa hết hàng — thử lại.', 409); }
+                $cont = $pdo->prepare('SELECT content FROM pt_stock WHERE order_id = ? ORDER BY id'); $cont->execute([$oid]); $cont = $cont->fetchAll(PDO::FETCH_COLUMN);
+                $pdo->prepare("UPDATE pt_shop_orders SET status = 'done', delivered = ?, done_at = ? WHERE id = ?")->execute([json_encode($cont, JSON_UNESCAPED_UNICODE), lnow(), $oid]);
+            } else { $manual[] = $p['name'] . ' ×' . $qty; }
+            $pdo->prepare('UPDATE pt_products SET sold = sold + ? WHERE id = ?')->execute([$qty, $pid]);
+            $orders[] = ['oid' => $oid, 'sub' => $it['sub'], 'no' => $no];
+        }
+        if ($cpId && $discount > 0) {
+            $cu = $pdo->prepare('UPDATE pt_coupons SET uses = uses + 1 WHERE id = ? AND (max_uses = 0 OR uses < max_uses)'); $cu->execute([$cpId]);
+            if ($cu->rowCount() !== 1) { $pdo->rollBack(); fail('Mã giảm giá vừa hết lượt — thử lại.', 409); }
+            $pdo->prepare('INSERT INTO pt_coupon_uses (coupon_id, account_id, order_id, amount, created_at) VALUES (?,?,?,?,?)')->execute([$cpId, $a['id'], $orders[0]['oid'] ?? 0, $discount, lnow()]);
+        }
+        $b = (int)$pdo->query('SELECT balance FROM pt_accounts WHERE id = ' . (int)$a['id'])->fetchColumn();
+        $pdo->prepare('INSERT INTO pt_ledger (account_id, delta, balance, kind, note, created_at) VALUES (?,?,?,?,?,?)')->execute([$a['id'], -$pay, $b, 'buy', mb_substr('Mua ' . count($plan) . ' sản phẩm (giỏ hàng)' . ($discount > 0 ? ' − giảm ' . $discount : ''), 0, 200), lnow()]);
+        $pdo->commit();
+    } catch (\App\Core\ApiResponse $e) { if ($pdo->inTransaction()) $pdo->rollBack(); throw $e; }
+    catch (Throwable $e) { if ($pdo->inTransaction()) $pdo->rollBack(); throw $e; }
+    db()->prepare('DELETE FROM pt_cart WHERE account_id = ?')->execute([$a['id']]);   // mua xong → dọn giỏ
+    if (ptCfg('pt_shop_comm') === '1') foreach ($orders as $o) ptCommission($a, $o['oid'], $o['sub']);
+    ptNotify($a, 'order', 'Đã đặt ' . count($plan) . ' sản phẩm', 'Thanh toán ' . ptMoney($pay) . ($discount > 0 ? ' (đã giảm ' . ptMoney($discount) . ')' : '') . '. ' . ($manual ? count($manual) . ' món chờ giao tay — bạn sẽ nhận thông báo khi giao xong.' : 'Hàng trong kho đã giao xong — mở Cửa hàng → Đơn của tôi để xem.'), false, !$manual);
+    if ($manual) ptAdminTg("🛒 Đơn giỏ hàng cần giao tay: {$a['email']} — " . implode(', ', array_slice($manual, 0, 20)) . ' (' . ptMoney($pay) . ')', true);
+    $outOrders = [];
+    foreach ($orders as $o) { $s = db()->prepare('SELECT * FROM pt_shop_orders WHERE id = ?'); $s->execute([$o['oid']]); $outOrders[] = ptShopOrderOut($s->fetch()); }
+    return $outOrders;
+}
+
 /* ---------- Khách ---------- */
 function ptShopRoute(string $action): void {
     switch ($action) {
@@ -106,6 +204,51 @@ function ptShopRoute(string $action): void {
         if (ptCfg('pt_shop_on') !== '1') fail('Cửa hàng đang tắt.', 404);
         $in = input();
         out(['ok' => true, 'order' => ptShopBuy($a, (int)($in['product_id'] ?? 0), (int)($in['qty'] ?? 1), (string)($in['note'] ?? '')), 'account' => ptAccOut(ptAcc((int)$a['id']))]);
+
+    case 'pt_shop_cart':   // giỏ hàng máy chủ (theo tài khoản — logout/đổi thiết bị vẫn còn)
+        $a = ptRequire(); session_write_close_compat();
+        out(['items' => ptCartRows((int)$a['id'])]);
+
+    case 'pt_shop_cart_add':
+        $a = ptRequire(); requirePost(); if (ptCfg('pt_shop_on') !== '1') fail('Cửa hàng đang tắt.', 404);
+        $in = input(); $pid = (int)($in['product_id'] ?? 0); $add = max(1, (int)($in['qty'] ?? 1)); $note = mb_substr(trim((string)($in['note'] ?? '')), 0, 500);
+        $cl = ptCartClampProduct($pid, $add); if (!$cl) fail('Sản phẩm không còn bán.', 404);
+        if ($cl['cap'] < $cl['min']) fail('“' . $cl['p']['name'] . '” tạm hết hàng.');
+        $ex = db()->prepare('SELECT qty, note FROM pt_cart WHERE account_id = ? AND product_id = ?'); $ex->execute([$a['id'], $pid]); $row = $ex->fetch();
+        $qty = max($cl['min'], min($cl['cap'], ($row ? (int)$row['qty'] : 0) + $add));
+        if ($row) db()->prepare('UPDATE pt_cart SET qty = ?, note = ?, updated_at = ? WHERE account_id = ? AND product_id = ?')->execute([$qty, $note ?: ($row['note'] ?? null), lnow(), $a['id'], $pid]);
+        else db()->prepare('INSERT INTO pt_cart (account_id, product_id, qty, note, created_at, updated_at) VALUES (?,?,?,?,?,?)')->execute([$a['id'], $pid, $qty, $note ?: null, lnow(), lnow()]);
+        out(['ok' => true, 'items' => ptCartRows((int)$a['id'])]);
+
+    case 'pt_shop_cart_update':   // đặt số lượng (<=0 = xoá) + ghi chú
+        $a = ptRequire(); requirePost();
+        $in = input(); $pid = (int)($in['product_id'] ?? 0); $qty = (int)($in['qty'] ?? 0); $note = mb_substr(trim((string)($in['note'] ?? '')), 0, 500);
+        if ($pid <= 0) fail('Thiếu sản phẩm.');
+        if ($qty <= 0) { db()->prepare('DELETE FROM pt_cart WHERE account_id = ? AND product_id = ?')->execute([$a['id'], $pid]); out(['ok' => true, 'items' => ptCartRows((int)$a['id'])]); }
+        $cl = ptCartClampProduct($pid, $qty); if (!$cl) { db()->prepare('DELETE FROM pt_cart WHERE account_id = ? AND product_id = ?')->execute([$a['id'], $pid]); fail('Sản phẩm không còn bán.', 404); }
+        $ex = db()->prepare('SELECT 1 FROM pt_cart WHERE account_id = ? AND product_id = ?'); $ex->execute([$a['id'], $pid]);
+        if ($ex->fetchColumn()) db()->prepare('UPDATE pt_cart SET qty = ?, note = ?, updated_at = ? WHERE account_id = ? AND product_id = ?')->execute([$cl['qty'], $note ?: null, lnow(), $a['id'], $pid]);
+        else db()->prepare('INSERT INTO pt_cart (account_id, product_id, qty, note, created_at, updated_at) VALUES (?,?,?,?,?,?)')->execute([$a['id'], $pid, $cl['qty'], $note ?: null, lnow(), lnow()]);
+        out(['ok' => true, 'items' => ptCartRows((int)$a['id'])]);
+
+    case 'pt_shop_cart_clear':
+        $a = ptRequire(); requirePost();
+        db()->prepare('DELETE FROM pt_cart WHERE account_id = ?')->execute([$a['id']]);
+        out(['ok' => true, 'items' => []]);
+
+    case 'pt_shop_coupon':   // xem trước mã giảm giá cho giỏ hiện tại
+        $a = ptRequire(); requirePost();
+        $code = mb_substr(trim((string)(input()['coupon'] ?? '')), 0, 40);
+        $total = 0; foreach (ptCartRows((int)$a['id']) as $it) { $cl = ptCartClampProduct((int)$it['product_id'], (int)$it['qty']); if ($cl) $total += (int)$cl['p']['price'] * $cl['qty']; }
+        if ($total <= 0) fail('Giỏ hàng trống.');
+        $c = ptCouponFind($code); if (!$c) fail('Mã giảm giá không đúng.');
+        $d = ptShopCouponDiscount($c, $a, $total);
+        out(['ok' => true, 'code' => $c['code'], 'discount' => $d, 'total' => $total, 'pay' => max(0, $total - $d)]);
+
+    case 'pt_shop_checkout':   // giỏ hàng: mua tất cả trong giỏ máy chủ, 1 lần thanh toán
+        $a = ptRequire(); requirePost(); ptRate('shopbuy:' . $a['id'], 20);
+        if (ptCfg('pt_shop_on') !== '1') fail('Cửa hàng đang tắt.', 404);
+        out(['ok' => true, 'orders' => ptShopCheckout($a, mb_substr(trim((string)(input()['coupon'] ?? '')), 0, 40)), 'account' => ptAccOut(ptAcc((int)$a['id']))]);
 
     case 'pt_shop_orders':
         $a = ptRequire(); session_write_close_compat();

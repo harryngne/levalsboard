@@ -8,7 +8,7 @@
  */
 declare(strict_types=1);
 
-const SCHEMA_VERSION = 24;   // tăng mỗi khi thêm file trong database/migrations
+const SCHEMA_VERSION = 26;   // tăng mỗi khi thêm file trong database/migrations
 require_once __DIR__ . '/core.php';
 require_once __DIR__ . '/vpn_import.php';
 
