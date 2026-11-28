@@ -1266,74 +1266,104 @@ function ptClients(): array {
         'flag' => $r['flag'] ?: '', 'download' => $r['download'] ?: '', 'icon' => preg_match('~^(https://|/(?!/))[^\s"\'<>]+$~i', (string)($r['icon'] ?? '')) ? (string)$r['icon'] : '',
         'sort' => (int)$r['sort'], 'show' => (bool)$r['show_client']], db()->query('SELECT * FROM pt_clients ORDER BY sort, id')->fetchAll());
 }
-/** Đảm bảo bảng pt_notices có cột img_url và top_bar kể cả khi máy chủ chưa chạy migrate thủ công */
+/** Đảm bảo bảng pt_notices có cột img_url và top_bar trực tiếp qua kết nối db() (an toàn cho cả MySQL, SQLite và Octane) */
 function ptEnsureNoticeCols(): void {
     static $checked = false;
     if ($checked) return;
-    $checked = true;
     try {
-        if (!\Illuminate\Support\Facades\Schema::hasTable('pt_notices')) return;
-        \Illuminate\Support\Facades\Schema::table('pt_notices', function (\Illuminate\Database\Schema\Blueprint $t) {
-            if (!\Illuminate\Support\Facades\Schema::hasColumn('pt_notices', 'img_url')) $t->string('img_url', 500)->nullable();
-            if (!\Illuminate\Support\Facades\Schema::hasColumn('pt_notices', 'top_bar')) $t->integer('top_bar')->default(0);
-        });
-    } catch (Throwable $e) { /* */ }
+        $pdo = db();
+        $cols = [];
+        if (isMysql()) {
+            foreach ($pdo->query('SHOW COLUMNS FROM pt_notices')->fetchAll() as $c) {
+                $cols[strtolower((string)($c['Field'] ?? $c['field'] ?? ''))] = true;
+            }
+            if (!isset($cols['img_url'])) $pdo->exec('ALTER TABLE pt_notices ADD COLUMN img_url VARCHAR(500) NULL AFTER body');
+            if (!isset($cols['top_bar'])) $pdo->exec('ALTER TABLE pt_notices ADD COLUMN top_bar INT NOT NULL DEFAULT 0 AFTER popup');
+        } else {
+            foreach ($pdo->query('PRAGMA table_info(pt_notices)')->fetchAll() as $c) {
+                $cols[strtolower((string)($c['name'] ?? ''))] = true;
+            }
+            if (!$cols) return;
+            if (!isset($cols['img_url'])) $pdo->exec('ALTER TABLE pt_notices ADD COLUMN img_url VARCHAR(500) NULL');
+            if (!isset($cols['top_bar'])) $pdo->exec('ALTER TABLE pt_notices ADD COLUMN top_bar INTEGER NOT NULL DEFAULT 0');
+        }
+        $checked = true;
+    } catch (Throwable $e) {
+        error_log('[vpn] ptEnsureNoticeCols: ' . $e->getMessage());
+    }
 }
 function ptNoticesOut(bool $all = false): array {
     ptEnsureNoticeCols();
-    return array_map(function ($r) {
+    try {
+        $rows = db()->query('SELECT * FROM pt_notices' . ($all ? '' : ' WHERE show_notice = 1') . ' ORDER BY pinned DESC, id DESC LIMIT 100')->fetchAll();
+    } catch (Throwable $e) {
+        error_log('[vpn] ptNoticesOut: ' . $e->getMessage());
+        return [];
+    }
+    $items = array_map(function ($r) {
         $img = trim((string)($r['img_url'] ?? ''));
         if ($img !== '' && !preg_match('~^(https?://|/(?!/))[^\s"\'<>]+$~i', $img)) $img = '';
         return [
             'id' => (int)$r['id'],
-            'title' => $r['title'],
-            'body' => (string)$r['body'],
+            'title' => (string)($r['title'] ?? ''),
+            'body' => (string)($r['body'] ?? ''),
             'img_url' => $img,
-            'pinned' => (bool)$r['pinned'],
-            'popup' => (bool)$r['popup'],
+            'pinned' => !empty($r['pinned']),
+            'popup' => !empty($r['popup']),
             'top_bar' => !empty($r['top_bar']),
-            'show' => (bool)$r['show_notice'],
-            'created_at' => iso($r['created_at']),
-            'updated_at' => iso($r['updated_at']),
+            'show' => !empty($r['show_notice']),
+            'created_at' => iso($r['created_at'] ?? null),
+            'updated_at' => iso($r['updated_at'] ?? null),
         ];
-    }, db()->query('SELECT * FROM pt_notices' . ($all ? '' : ' WHERE show_notice = 1') . ' ORDER BY top_bar DESC, pinned DESC, id DESC LIMIT 100')->fetchAll());
+    }, $rows);
+    usort($items, static function (array $a, array $b): int {
+        return ((int)$b['top_bar'] <=> (int)$a['top_bar'])
+            ?: ((int)$b['pinned'] <=> (int)$a['pinned'])
+            ?: ($b['id'] <=> $a['id']);
+    });
+    return $items;
 }
 /** Danh sách thông báo khẩn có nút X ghim trên đỉnh màn hình cổng khách */
 function ptTopAlertsOut(): array {
-    $items = [];
-    if (ptCfg('pt_top_alert_on') === '1' && ($txt = trim(ptCfg('pt_top_alert_text'))) !== '') {
-        $style = ptCfg('pt_top_alert_style');
-        if (!in_array($style, ['info', 'warning', 'danger', 'primary'], true)) $style = 'info';
-        $url = trim(ptCfg('pt_top_alert_url'));
-        if ($url !== '') {
-            if (str_starts_with($url, '#') && !str_starts_with($url, '#/')) $url = '#/' . ltrim($url, '#/');
-            elseif (!preg_match('~^(https?://|/|#/)~i', $url) && preg_match('~^[a-z0-9][a-z0-9.-]+\.[a-z]{2,}(/[^\s"\'<>]*)?$~i', $url)) $url = 'https://' . $url;
-            if (!preg_match('~^(https?://|/(?!/)|#/)[^\s"\'<>]*$~i', $url)) $url = '';
-        }
-        $items[] = [
-            'key' => 'cfg_' . substr(md5($txt . '|' . $style . '|' . $url), 0, 10),
-            'text' => $txt,
-            'style' => $style,
-            'url' => $url,
-            'notice_id' => 0,
-        ];
-    }
-    foreach (ptNoticesOut(false) as $n) {
-        if (!empty($n['top_bar'])) {
-            $plain = trim((string)preg_replace('/\s+/u', ' ', strip_tags(html_entity_decode((string)$n['body'], ENT_QUOTES | ENT_HTML5, 'UTF-8'))));
+    try {
+        $items = [];
+        if (ptCfg('pt_top_alert_on') === '1' && ($txt = trim(ptCfg('pt_top_alert_text'))) !== '') {
+            $style = ptCfg('pt_top_alert_style');
+            if (!in_array($style, ['info', 'warning', 'danger', 'primary'], true)) $style = 'info';
+            $url = trim(ptCfg('pt_top_alert_url'));
+            if ($url !== '') {
+                if (str_starts_with($url, '#') && !str_starts_with($url, '#/')) $url = '#/' . ltrim($url, '#/');
+                elseif (!preg_match('~^(https?://|/|#/)~i', $url) && preg_match('~^[a-z0-9][a-z0-9.-]+\.[a-z]{2,}(/[^\s"\'<>]*)?$~i', $url)) $url = 'https://' . $url;
+                if (!preg_match('~^(https?://|/(?!/)|#/)[^\s"\'<>]*$~i', $url)) $url = '';
+            }
             $items[] = [
-                'key' => 'nt_' . $n['id'] . '_' . substr(md5((string)($n['updated_at'] ?: $n['title'])), 0, 8),
-                'text' => $n['title'],
-                'summary' => $plain !== '' ? mb_substr($plain, 0, 140) : '',
-                'body' => $n['body'],
-                'created_at' => $n['created_at'],
-                'style' => 'info',
-                'url' => '',
-                'notice_id' => $n['id'],
+                'key' => 'cfg_' . substr(md5($txt . '|' . $style . '|' . $url), 0, 10),
+                'text' => $txt,
+                'style' => $style,
+                'url' => $url,
+                'notice_id' => 0,
             ];
         }
+        foreach (ptNoticesOut(false) as $n) {
+            if (!empty($n['top_bar'])) {
+                $plain = trim((string)(preg_replace('/\s+/u', ' ', strip_tags(html_entity_decode((string)$n['body'], ENT_QUOTES | ENT_HTML5, 'UTF-8'))) ?? ''));
+                $items[] = [
+                    'key' => 'nt_' . $n['id'] . '_' . substr(md5((string)($n['updated_at'] ?: $n['title'])), 0, 8),
+                    'text' => $n['title'],
+                    'summary' => $plain !== '' ? mb_substr($plain, 0, 140) : '',
+                    'body' => $n['body'],
+                    'created_at' => $n['created_at'],
+                    'style' => 'info',
+                    'url' => '',
+                    'notice_id' => $n['id'],
+                ];
+            }
+        }
+        return $items;
+    } catch (Throwable $e) {
+        error_log('[vpn] ptTopAlertsOut: ' . $e->getMessage());
+        return [];
     }
-    return $items;
 }
 function ptDocsOut(bool $all = false): array {
     return array_map(fn($r) => ['id' => (int)$r['id'], 'category' => $r['category'], 'title' => $r['title'], 'body' => (string)$r['body'], 'sort' => (int)$r['sort'], 'show' => (bool)$r['show_doc'],

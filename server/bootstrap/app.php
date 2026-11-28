@@ -26,6 +26,14 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->append(\App\Http\Middleware\BrowserApiPage::class);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        $exceptions->report(function (\Throwable $e): bool {
+            try {
+                \Illuminate\Support\Facades\Log::error($e->getMessage(), ['exception' => $e]);
+            } catch (\Throwable $_) {
+                error_log('[vpn] ' . get_class($e) . ': ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
+            }
+            return false;
+        });
         $exceptions->render(function (\Throwable $e, Request $request) {
             return VpnExceptionHandler::render($e, $request);
         });

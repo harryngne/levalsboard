@@ -139,28 +139,32 @@ function ptPortalHtml(string $html, string $origin): string {
         $dec = PT_DEC[ptCur()];
         $pn = ['month' => 'tháng', 'quarter' => '3 tháng', 'half_year' => '6 tháng', 'year' => 'năm', 'two_year' => '2 năm', 'three_year' => '3 năm', 'onetime' => 'mua một lần'];
         $plansHtml = '';
-        foreach ($L['plans'] as $p) {
+        foreach ($L['plans'] ?? [] as $p) {
             $offers = [];
             $oCur = isset($p['currency']) && isset(PT_DEC[$p['currency']]) ? $p['currency'] : ptCur();
             $oDec = PT_DEC[$oCur];
-            $oPrices = $p['currency_prices'][$oCur] ?? $p['prices'];
-            foreach ($oPrices as $k => $v) $offers[] = ['@type' => 'Offer', 'name' => $p['name'] . ' · ' . ($pn[$k] ?? $k), 'price' => number_format($v / (10 ** $oDec), $oDec, '.', ''), 'priceCurrency' => $oCur, 'availability' => $p['sold_out'] ? 'https://schema.org/SoldOut' : 'https://schema.org/InStock', 'url' => $root];
+            $oPrices = ($p['currency_prices'][$oCur] ?? null) ?: ($p['prices'] ?? []);
+            foreach ($oPrices as $k => $v) $offers[] = ['@type' => 'Offer', 'name' => $p['name'] . ' · ' . ($pn[$k] ?? $k), 'price' => number_format($v / (10 ** $oDec), $oDec, '.', ''), 'priceCurrency' => $oCur, 'availability' => !empty($p['sold_out']) ? 'https://schema.org/SoldOut' : 'https://schema.org/InStock', 'url' => $root];
             if (!$offers) continue;
             $feat = array_filter([$p['transfer_gb'] ? $p['transfer_gb'] . ' GB lưu lượng' : 'Không giới hạn lưu lượng', $p['device_limit'] ? $p['device_limit'] . ' thiết bị cùng lúc' : 'Không giới hạn thiết bị', $p['speed_limit'] ? 'Tối đa ' . $p['speed_limit'] . ' Mbps' : 'Không giới hạn tốc độ']);
             $graph[] = ['@type' => 'Product', 'name' => $name . ' ' . $p['name'], 'description' => implode(', ', $feat), 'brand' => ['@id' => $root . '#org'], 'offers' => $offers];
-            $min = min($p['prices']); $mk = array_search($min, $p['prices'], true);
-            $plansHtml .= '<li><h3>' . $e($p['name']) . '</h3><p>Từ ' . $e(ptMoney((int)$min)) . ' / ' . $e($pn[$mk] ?? (string)$mk) . ' · ' . $e(implode(' · ', $feat)) . '</p></li>';
+            $basePrices = !empty($p['prices']) ? $p['prices'] : $oPrices;
+            if ($basePrices) {
+                $min = min($basePrices); $mk = array_search($min, $basePrices, true);
+                $plansHtml .= '<li><h3>' . $e((string)$p['name']) . '</h3><p>Từ ' . $e(ptMoney((int)$min)) . ' / ' . $e($pn[$mk] ?? (string)$mk) . ' · ' . $e(implode(' · ', $feat)) . '</p></li>';
+            }
         }
-        if ($L['faq']) $graph[] = ['@type' => 'FAQPage', 'mainEntity' => array_map(fn($f) => ['@type' => 'Question', 'name' => $f['q'], 'acceptedAnswer' => ['@type' => 'Answer', 'text' => $f['a']]], $L['faq'])];
+        $faqList = array_values(array_filter($L['faq'] ?? [], fn($f) => is_array($f) && ($f['q'] ?? '') !== '' && ($f['a'] ?? '') !== ''));
+        if ($faqList) $graph[] = ['@type' => 'FAQPage', 'mainEntity' => array_map(fn($f) => ['@type' => 'Question', 'name' => (string)$f['q'], 'acceptedAnswer' => ['@type' => 'Answer', 'text' => (string)$f['a']]], $faqList)];
         $t[] = '<script type="application/ld+json">' . json_encode(['@context' => 'https://schema.org', '@graph' => $graph], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP) . '</script>';
         $feats = ptLook()['features'] ?? [];
         // ẩn khỏi mắt người (kiểu sr-only) nhưng vẫn có trong HTML cho bot / trình đọc màn hình — tránh nháy chữ trước khi giao diện tải xong
         $pre = '<div class="seo-pre" style="position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0">'
-            . '<h1>' . $e(trim($L['title'] ?? '') ?: $title) . '</h1>'
-            . ($desc !== '' ? '<p>' . $e(trim($L['sub'] ?? '') ?: $desc) . '</p>' : '')
-            . ($feats ? '<ul>' . implode('', array_map(fn($f) => '<li>' . $e($f) . '</li>', array_slice($feats, 0, 8))) . '</ul>' : '')
+            . '<h1>' . $e(trim((string)($L['title'] ?? '')) ?: $title) . '</h1>'
+            . ($desc !== '' ? '<p>' . $e(trim((string)($L['sub'] ?? '')) ?: $desc) . '</p>' : '')
+            . ($feats ? '<ul>' . implode('', array_map(fn($f) => '<li>' . $e((string)$f) . '</li>', array_slice($feats, 0, 8))) . '</ul>' : '')
             . ($plansHtml !== '' ? '<h2>Bảng giá ' . $e($name) . '</h2><ul>' . $plansHtml . '</ul>' : '')
-            . ($L['faq'] ? '<h2>Câu hỏi thường gặp</h2>' . implode('', array_map(fn($f) => '<h3>' . $e($f['q']) . '</h3><p>' . $e($f['a']) . '</p>', array_slice($L['faq'], 0, 12))) : '')
+            . ($faqList ? '<h2>Câu hỏi thường gặp</h2>' . implode('', array_map(fn($f) => '<h3>' . $e((string)$f['q']) . '</h3><p>' . $e((string)$f['a']) . '</p>', array_slice($faqList, 0, 12))) : '')
             . '</div>';
     }
     $head = implode("\n", $t) . "\n</head>"; $tt = '<title>' . $e($title) . '</title>';

@@ -215,7 +215,7 @@ $portal = function (Request $r) use ($page, $isStudioPreview) {
                 }
             }
         } catch (\Throwable $e) {
-            report($e);
+            try { report($e); } catch (\Throwable $_) { error_log('[web] ' . $e->getMessage()); }
         }
     }
 
@@ -223,12 +223,15 @@ $portal = function (Request $r) use ($page, $isStudioPreview) {
         try {
             $https = $r->isSecure() || strtolower((string)$r->headers->get('x-forwarded-proto', '')) === 'https' || ptHost() === strtolower($r->getHost());
             return ptPortalHtml($h, ($https ? 'https://' : 'http://') . $r->getHttpHost());
-        } catch (\Throwable $e) { report($e); return $h; }
+        } catch (\Throwable $e) {
+            try { report($e); } catch (\Throwable $_) { error_log('[web] ' . $e->getMessage()); }
+            return $h;
+        }
     });
 };
 $admin = function (Request $r) use ($page, $portal) {
-    try { if (!ptAdminSession($r)) return $portal($r); } catch (\Throwable $e) { report($e); return $portal($r); }
-    try { $h = strtolower($r->getHost()); if ((string)setting('admin_host', '') !== $h) setSetting('admin_host', $h); } catch (\Throwable $e) { report($e); }
+    try { if (!ptAdminSession($r)) return $portal($r); } catch (\Throwable $e) { try { report($e); } catch (\Throwable $_) {} return $portal($r); }
+    try { $h = strtolower($r->getHost()); if ((string)setting('admin_host', '') !== $h) setSetting('admin_host', $h); } catch (\Throwable $e) { try { report($e); } catch (\Throwable $_) {} }
     return $page($r, 'admin.html', ['X-Sg-Admin' => '1', 'X-Frame-Options' => 'DENY', 'X-Robots-Tag' => 'noindex, nofollow']);
 };
 /* SEO: robots.txt + sitemap.xml theo tên miền đang mở (trang giới thiệu / cổng khách) */
@@ -251,6 +254,6 @@ Route::get('/sitemap.xml', function (Request $r) {
 Route::get('/', $portal);
 Route::get('/index.html', $portal);
 Route::get('/{p}', function (Request $r, string $p) use ($admin, $portal) {
-    try { if (strtolower($p) === adminPath()) return $admin($r); } catch (\Throwable $e) { report($e); }
+    try { if (strtolower($p) === adminPath()) return $admin($r); } catch (\Throwable $e) { try { report($e); } catch (\Throwable $_) {} }
     return $portal($r);
 })->where('p', '[A-Za-z0-9._-]{2,40}');

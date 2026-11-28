@@ -17,8 +17,8 @@ return [
     |
     */
 
-    // Levals VPN: Laravel (migrate, seed, factory) dùng CHUNG CSDL với app (config/vpn.php) — mặc định MySQL
-    'default' => env('VPN_DB', env('DB_CONNECTION', 'mysql')),
+    // Levals VPN: Laravel (migrate, seed, factory) dùng CHUNG CSDL với app (config/vpn.php) — tự nhận biết vpn.sqlite cũ nếu .env chưa đặt VPN_DB/DB_CONNECTION
+    'default' => env('VPN_DB') ?: (env('DB_CONNECTION') ?: ((env('DB_PASSWORD') === null && is_file(storage_path('app/vpn/vpn.sqlite'))) ? 'sqlite' : 'mysql')),
 
     /*
     |--------------------------------------------------------------------------
