@@ -291,7 +291,8 @@ function pxNodeConfig(array $node): array {
     if (is_array($cc) && ($cc['cert_mode'] ?? 'none') !== 'none') $r['cert_config'] = $cc;
     pxoForNode($node, $r);   // 11.11: outbounds + đường ra mặc định
     $r['base_config'] = pxIntervals();
-    return $r;
+    // Bỏ mọi null: levals-node khai báo nhiều trường là String không-Option và không nhận null (gửi qua cả HTTP lẫn WebSocket sync.config)
+    return pxStripNull($r);
 }
 
 /** Người dùng được dùng node: bật, chưa hết hạn, còn lưu lượng, đúng nhóm (node không chọn nhóm = mọi người) */
