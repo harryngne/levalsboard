@@ -153,9 +153,15 @@ function pxoForNode(array $node, array &$r): void {
         }
     }
     $routes = array_merge($allowRoutes, $otherRoutes);
-    // levals-node đọc whitelist_rules là Vec<RouteRule> (object), không phải string[]
+    // levals-node đọc whitelist_rules là Vec<RouteRule> (object). Ép đúng kiểu: match = mảng chuỗi, action_value = chuỗi
+    // (route allow thường có action_value = null; RouteRule.action_value là String không-Option nên null sẽ làm hỏng cả config)
     if ($isNative && $allowRoutes) {
-        $r['whitelist_rules'] = array_values($allowRoutes);
+        $r['whitelist_rules'] = array_values(array_map(fn($x) => [
+            'id' => (int)($x['id'] ?? 0),
+            'match' => array_values(array_map('strval', (array)($x['match'] ?? []))),
+            'action' => (string)($x['action'] ?? ''),
+            'action_value' => (string)($x['action_value'] ?? ''),
+        ], $allowRoutes));
     }
     $hasAllowRoute = (bool)$allowRoutes;
     if (!$byTag && empty($node['default_out']) && !($isNative && $hasAllowRoute)) return;

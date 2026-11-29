@@ -275,7 +275,8 @@ function pxNodeConfig(array $node): array {
     }
     if ($node['route_ids']) {
         $in = implode(',', array_map('intval', $node['route_ids']));
-        $fetched = array_map(fn($x) => ['id' => (int)$x['id'], 'match' => pxJ($x['match_list'], []), 'action' => $x['action'], 'action_value' => $x['action_value']],
+        // action_value NULL (route allow không có outbound) → ép chuỗi rỗng: RouteRule.action_value của levals-node là String không-Option, gặp null sẽ hỏng cả config
+        $fetched = array_map(fn($x) => ['id' => (int)$x['id'], 'match' => array_values(array_map('strval', (array)pxJ($x['match_list'], []))), 'action' => (string)$x['action'], 'action_value' => (string)($x['action_value'] ?? '')],
             db()->query("SELECT * FROM px_routes WHERE id IN ($in) ORDER BY id")->fetchAll());
         // Quy tắc danh sách trắng (allow) luôn đặt lên đầu để bỏ qua các quy tắc chặn phía sau
         $allowR = array_values(array_filter($fetched, fn($x) => $x['action'] === 'allow'));
