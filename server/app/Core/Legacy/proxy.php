@@ -319,7 +319,22 @@ function pxNodeUsersLoad(array $node): array {   // 11.50: node tắt → node k
 }
 
 /* ======================= API cho node ======================= */
+/**
+ * Bỏ đệ quy mọi giá trị null khỏi cấu hình node trước khi gửi.
+ * levals-node (types.rs) khai báo nhiều trường là String không-Option (obfs, obfs-password,
+ * server_name, decryption, flow, action_value…) và dùng #[serde(default)] — chỉ nhận "thiếu khoá",
+ * KHÔNG nhận giá trị null. Gửi null cho những trường này làm hỏng toàn bộ việc giải mã config ở node.
+ * Bỏ khoá null → serde dùng mặc định (""/None/[]), giữ nguyên ngữ nghĩa.
+ */
+function pxStripNull(array $a): array {
+    foreach ($a as $k => $v) {
+        if ($v === null) { unset($a[$k]); continue; }
+        if (is_array($v)) $a[$k] = pxStripNull($v);
+    }
+    return $a;
+}
 function pxReply($data, int $code = 200, bool $etag = false): never {
+    if (is_array($data)) $data = pxStripNull($data);
     $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     $h = ['Content-Type' => 'application/json', 'Cache-Control' => 'no-store'];
     if ($etag) {
