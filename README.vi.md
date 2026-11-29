@@ -195,8 +195,43 @@ LevalsBoard tương thích hoàn toàn chuẩn **UniProxy v1/v2 REST (có ETag/3
 ### Yêu cầu hệ thống
 - **Hệ điều hành**: Ubuntu 22.04 / 24.04 LTS, Debian 12+, Rocky / AlmaLinux 9+ (`x86_64` hoặc `aarch64`)
 - **Cấu hình tối thiểu**: 2 vCPU · 2 GB RAM (khuyến nghị 4 GB RAM trở lên cho MySQL 8.0 + Redis + Horizon)
-- **Cơ sở dữ liệu mặc định**: **MySQL 8.0+** (hoặc MariaDB 10.11+)
-- **Hàng đợi & Cache**: **Redis 7+** *(khuyến nghị bật để chạy Laravel Horizon)*
+- **PHP**: tối thiểu 8.2 (Laravel 12) — **khuyến nghị 8.4** (runtime FrankenPHP / Octane đi kèm là 8.4)
+- **Hàng đợi & Cache**: **Redis 7+** *(khuyến nghị bật để chạy Laravel Horizon)* — hoặc `predis/predis` thuần PHP đã kèm sẵn (không cần extension)
+
+### Cơ sở dữ liệu hỗ trợ
+
+| CSDL | Phiên bản | Trạng thái | Ghi chú |
+|------|-----------|-----------|---------|
+| **MySQL** | 8.0+ (tối thiểu 5.7) | ✅ Khuyến nghị | Mặc định production. `DB_CONNECTION=mysql` |
+| **MariaDB** | 10.4+ (nên 11.x) | ✅ Hỗ trợ đầy đủ | Tương thích MySQL — đặt `VPN_DB=mariadb`, dùng chung `DB_*` |
+| **SQLite** | 3.35+ | ✅ Hỗ trợ | Dev / cài nhỏ 1 node |
+| **PostgreSQL** | 13+ | 🧪 Thử nghiệm | Eloquent & migration chạy được; tầng SQL thô cũ chỉ MySQL/SQLite — cần port + kiểm thử trước production |
+| **SQL Server** | 2019+ | 🧪 Thử nghiệm | Như PostgreSQL, thêm upsert `MERGE` và driver `sqlsrv` (ODBC 18) |
+
+### Extension PHP
+
+| Nhóm | Extension |
+|------|-----------|
+| **Bắt buộc (lõi)** | `pdo` · `mbstring` · `openssl` · `ctype` · `curl` · `json` · `tokenizer` · `xml` · `dom` · `fileinfo` · `filter` · `hash` · `session` · `pcre` |
+| **Tính năng app** | `bcmath` · `gd` · `zip` · `sodium` |
+| **MySQL / MariaDB** | `pdo_mysql` |
+| **SQLite** | `pdo_sqlite` · `sqlite3` |
+| **PostgreSQL** | `pdo_pgsql` · `pgsql` |
+| **SQL Server** | `pdo_sqlsrv` · `sqlsrv` (+ Microsoft ODBC Driver 18) |
+| **Redis (tuỳ chọn)** | `redis` (phpredis) — *hoặc* `predis/predis` kèm sẵn (không cần extension) |
+
+> **MySQL / MariaDB / SQLite** dùng được ngay cho production. **PostgreSQL / SQL Server** đã có kết nối trong `config/database.php` và chạy ở tầng Eloquent, nhưng tầng panel thủ tục chưa port xong → coi là thử nghiệm.
+
+### disable_functions (gia cố bảo mật)
+
+Panel **không cần** hàm shell nguy hiểm nào — chạy tốt với `disable_functions` mặc định (đã gia cố) của aaPanel. Backup dùng PDO thuần (không cần `mysqldump`), đồng bộ node chỉ trả text (node tự chạy script), FrankenPHP/Octane không cần `pcntl`/`posix`. Nên **giữ disable**:
+
+```
+passthru, shell_exec, system, proc_open, popen, proc_get_status, proc_terminate,
+pcntl_exec, putenv, symlink, link, dl, chroot, chgrp, chown
+```
+
+**Ngoại lệ duy nhất:** `exec` chỉ dùng để chạy `php -l` kiểm tra code plugin được upload (đã bọc `@exec`). Không dùng plugin tùy biến thì cứ để `exec` disable; chỉ mở `exec` nếu muốn lint plugin.
 
 ### Khởi chạy trong 60 giây với Docker Compose (Đã kèm MySQL 8.0 + Redis 7)
 

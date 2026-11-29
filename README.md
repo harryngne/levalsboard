@@ -195,8 +195,43 @@ LevalsBoard implements full **UniProxy v1/v2 REST (with ETag/304)** and **WebSoc
 ### Minimum Requirements
 - **OS**: Ubuntu 22.04 / 24.04 LTS, Debian 12+, Rocky / AlmaLinux 9+ (`x86_64` or `aarch64`)
 - **Hardware**: 2 vCPU · 2 GB RAM minimum (4 GB+ recommended for MySQL 8.0 + Redis + Horizon)
-- **Database**: **MySQL 8.0+** (or MariaDB 10.11+) — **Default**
-- **Cache / Queue**: **Redis 7+** *(strongly recommended for Laravel Horizon)*
+- **PHP**: 8.2 minimum (Laravel 12) — **8.4 recommended** (bundled FrankenPHP / Octane runtime is 8.4)
+- **Cache / Queue**: **Redis 7+** *(strongly recommended for Laravel Horizon)* — or the bundled `predis/predis` (pure PHP, no extension)
+
+### Database Support
+
+| Database | Version | Status | Notes |
+|----------|---------|--------|-------|
+| **MySQL** | 8.0+ (5.7 min) | ✅ Recommended | Production default. `DB_CONNECTION=mysql` |
+| **MariaDB** | 10.4+ (11.x recommended) | ✅ Fully supported | MySQL-compatible — set `VPN_DB=mariadb`, reuse the same `DB_*` env |
+| **SQLite** | 3.35+ | ✅ Supported | Dev / small single-node installs |
+| **PostgreSQL** | 13+ | 🧪 Experimental | Eloquent & migrations portable; the legacy raw-SQL layer is MySQL/SQLite-only — needs porting + testing before production |
+| **SQL Server** | 2019+ | 🧪 Experimental | As PostgreSQL, plus `MERGE`-based upsert and the `sqlsrv` driver (Microsoft ODBC Driver 18) |
+
+### PHP Extensions
+
+| Scope | Extensions |
+|-------|-----------|
+| **Required (core)** | `pdo` · `mbstring` · `openssl` · `ctype` · `curl` · `json` · `tokenizer` · `xml` · `dom` · `fileinfo` · `filter` · `hash` · `session` · `pcre` |
+| **App features** | `bcmath` · `gd` · `zip` · `sodium` |
+| **MySQL / MariaDB** | `pdo_mysql` |
+| **SQLite** | `pdo_sqlite` · `sqlite3` |
+| **PostgreSQL** | `pdo_pgsql` · `pgsql` |
+| **SQL Server** | `pdo_sqlsrv` · `sqlsrv` (+ Microsoft ODBC Driver 18) |
+| **Redis (optional)** | `redis` (phpredis) — *or* use the bundled `predis/predis` (no extension needed) |
+
+> **MySQL / MariaDB / SQLite** are production-ready today. **PostgreSQL / SQL Server** connections exist in `config/database.php` and work for the Eloquent layer, but the procedural panel layer is not yet fully ported — treat them as experimental.
+
+### Disabled PHP functions (hardening)
+
+The panel needs **no** dangerous shell functions — it runs fine with aaPanel's default hardened `disable_functions`. Backups use pure PDO (no `mysqldump` binary), node sync only serves text (nodes run the scripts themselves), and FrankenPHP/Octane needs no `pcntl`/`posix`. Keep these **disabled**:
+
+```
+passthru, shell_exec, system, proc_open, popen, proc_get_status, proc_terminate,
+pcntl_exec, putenv, symlink, link, dl, chroot, chgrp, chown
+```
+
+**Only exception:** `exec` is used solely to run `php -l` on uploaded plugin code (wrapped in `@exec`). If you don't upload custom plugins, keep `exec` disabled too; allow `exec` only if you want plugin-lint validation.
 
 ### Fastest Launch (Docker Compose — MySQL + Redis Included)
 

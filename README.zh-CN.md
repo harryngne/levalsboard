@@ -181,6 +181,22 @@ LevalsBoard 完整实现 **UniProxy v1/v2 REST (含 ETag/304)** 与 **WebSocket 
 
 ## ⚡ 快速开始 (Quick Start)
 
+### 系统要求
+
+**PHP：** 最低 8.2（Laravel 12），推荐 **8.4**（内置 FrankenPHP / Octane 为 8.4）。
+
+| 数据库 | 版本 | 状态 | 说明 |
+|--------|------|------|------|
+| **MySQL** | 8.0+（最低 5.7） | ✅ 推荐 | 生产默认 `DB_CONNECTION=mysql` |
+| **MariaDB** | 10.4+（推荐 11.x） | ✅ 完整支持 | 兼容 MySQL，设 `VPN_DB=mariadb`，复用相同 `DB_*` |
+| **SQLite** | 3.35+ | ✅ 支持 | 开发 / 单节点小型部署 |
+| **PostgreSQL** | 13+ | 🧪 实验性 | Eloquent/迁移可移植；旧版原生 SQL 层仅 MySQL/SQLite，需移植与测试 |
+| **SQL Server** | 2019+ | 🧪 实验性 | 同上，另需 `MERGE` upsert 与 `sqlsrv` 驱动（ODBC 18） |
+
+**PHP 扩展：** 核心 `pdo`、`mbstring`、`openssl`、`ctype`、`curl`、`json`、`tokenizer`、`xml`、`dom`、`fileinfo`；功能 `bcmath`、`gd`、`zip`、`sodium`；按库：MySQL/MariaDB→`pdo_mysql`，SQLite→`pdo_sqlite`，PostgreSQL→`pdo_pgsql`，SQL Server→`pdo_sqlsrv`；Redis→`redis`（或内置 `predis/predis`，无需扩展）。
+
+**disable_functions（安全加固）：** 面板**无需**任何危险 shell 函数，可沿用 aaPanel 默认加固的 `disable_functions`。备份用纯 PDO（不依赖 `mysqldump`），节点同步仅返回文本（脚本由节点自行执行），FrankenPHP/Octane 不需要 `pcntl`/`posix`。建议**保持禁用**：`passthru, shell_exec, system, proc_open, popen, proc_get_status, proc_terminate, pcntl_exec, putenv, symlink, link, dl, chroot, chgrp, chown`。**唯一例外：** `exec` 仅用于对上传插件执行 `php -l`（已用 `@exec` 包裹）；若不使用自定义插件，`exec` 也保持禁用即可。
+
 ### Docker Compose 一键启动（默认集成 MySQL 8.0 + Redis 7）
 
 ```bash
