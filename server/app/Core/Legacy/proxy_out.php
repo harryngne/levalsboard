@@ -46,6 +46,12 @@ function pxoUnsupported(array $o, string $kernel): ?string {
 /** Dịch form chung → OutboundConfig theo nhân */
 /** 11.31.1: địa chỉ nội bộ WireGuard phải là /32 (IPv4) hoặc /128 (IPv6) — Xboard-Node/Xray báo "interface address subnet should be /32…" và không chạy nhân
  *  nếu dán nguyên "Address = 10.0.0.2/24" từ file .conf → đổi về đúng địa chỉ máy */
+function pxoValidWgKey(string $k): bool {
+    if (strlen($k) !== 44 || !str_ends_with($k, '=')) return false;
+    if (!preg_match('/^[A-Za-z0-9+\/]{43}=$/', $k)) return false;
+    $raw = base64_decode($k, true);
+    return is_string($raw) && strlen($raw) === 32;
+}
 function pxoWgAddr(string $v): string {
     $out = [];
     foreach (array_filter(array_map('trim', explode(',', $v))) as $a) {
@@ -139,21 +145,17 @@ function pxoForNode(array $node, array &$r): void {
     $rawRoutes = $r['routes'] ?? [];
     $allowRoutes = [];
     $otherRoutes = [];
-    $whitelist = [];
     foreach ($rawRoutes as $x) {
         if (($x['action'] ?? '') === 'allow') {
             $allowRoutes[] = $x;
-            foreach ((array)($x['match'] ?? []) as $wm) {
-                $wm = trim((string)$wm);
-                if ($wm !== '') $whitelist[] = $wm;
-            }
         } else {
             $otherRoutes[] = $x;
         }
     }
     $routes = array_merge($allowRoutes, $otherRoutes);
-    if ($isNative && $whitelist) {
-        $r['whitelist_rules'] = array_values(array_unique($whitelist));
+    // levals-node đọc whitelist_rules là Vec<RouteRule> (object), không phải string[]
+    if ($isNative && $allowRoutes) {
+        $r['whitelist_rules'] = array_values($allowRoutes);
     }
     $hasAllowRoute = (bool)$allowRoutes;
     if (!$byTag && empty($node['default_out']) && !($isNative && $hasAllowRoute)) return;
@@ -377,7 +379,20 @@ function proxyOutRoute(string $action): void {
             if (in_array($p, ['vless', 'vmess', 'tuic'], true) && !preg_match('/^[0-9a-f-]{36}$/i', (string)($s['uuid'] ?? ''))) fail('UUID không hợp lệ.');
             if (in_array($p, ['trojan', 'shadowsocks', 'hysteria2', 'anytls'], true) && ($s['password'] ?? '') === '') fail('Nhập mật khẩu.');
             if ($p === 'wireguard' && (($s['wg_secret'] ?? '') === '' || ($s['wg_peer'] ?? '') === '' || ($s['wg_address'] ?? '') === '')) fail('WireGuard cần khoá riêng, khoá công khai của peer và địa chỉ nội bộ.');
-            if ($p === 'wireguard') { $s['wg_address'] = pxoWgAddr((string)$s['wg_address']); if ($s['wg_address'] === '') fail('Địa chỉ nội bộ WireGuard không hợp lệ (vd 10.0.0.2).'); }
+            if ($p === 'wireguard') {
+                $s['wg_address'] = pxoWgAddr((string)$s['wg_address']);
+                if ($s['wg_address'] === '') fail('Địa chỉ nội bộ WireGuard không hợp lệ (vd 10.0.0.2).');
+                if (!pxoValidWgKey(trim((string)($s['wg_secret'] ?? ''))) || !pxoValidWgKey(trim((string)($s['wg_peer'] ?? '')))) {
+                    fail('Khoá riêng (PrivateKey) và khoá công khai (PublicKey) của WireGuard phải đúng chuẩn Base64 32-byte (44 ký tự).');
+                }
+                $s['wg_secret'] = trim((string)$s['wg_secret']);
+                $s['wg_peer'] = trim((string)$s['wg_peer']);
+                $psk = trim((string)($s['wg_psk'] ?? ''));
+                if ($psk !== '' && !pxoValidWgKey($psk)) {
+                    fail('PresharedKey của WireGuard phải đúng chuẩn Base64 32-byte (44 ký tự).');
+                }
+                $s['wg_psk'] = $psk;
+            }
             if (($s['tls'] ?? '') === 'reality' && ($s['pbk'] ?? '') === '') fail('Reality cần public key (pbk).');
             $chain = trim(lstr('proxy_tag', 40));
             if ($chain !== '') {

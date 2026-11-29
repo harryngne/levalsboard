@@ -50,7 +50,8 @@ function ptShopBuy(array $a, int $pid, int $qty, string $note): array {
     if ($stock && ($left = ptStockLeft($pid)) < $qty) fail($left ? 'Kho chỉ còn ' . $left . ' — giảm số lượng.' : 'Sản phẩm tạm hết hàng — quay lại sau nhé.');
     $pdo = db(); $pdo->beginTransaction();
     try {
-        $u = $pdo->prepare('UPDATE pt_accounts SET balance = balance - ?, updated_at = ? WHERE id = ? AND balance >= ?'); $u->execute([$total, lnow(), $a['id'], $total]);
+        $u = $pdo->prepare('UPDATE pt_accounts SET balance = balance - ?, cashable = CASE WHEN balance - ? < 0 THEN 0 WHEN balance - ? < cashable THEN balance - ? ELSE cashable END, updated_at = ? WHERE id = ? AND balance >= ?');
+        $u->execute([$total, $total, $total, $total, lnow(), $a['id'], $total]);
         if ($u->rowCount() !== 1) {
             $pdo->rollBack(); $short = $total - (int)(ptAcc((int)$a['id'])['balance'] ?? 0);
             out(['error' => 'Số dư không đủ — cần nạp thêm ' . ptMoney(max(0, $short)) . '.', 'code' => 'need_topup', 'short' => max(0, $short)], 402);
@@ -74,7 +75,7 @@ function ptShopBuy(array $a, int $pid, int $qty, string $note): array {
         $pdo->commit();
     } catch (\App\Core\ApiResponse $e) { if ($pdo->inTransaction()) $pdo->rollBack(); throw $e; }
     catch (Throwable $e) { if ($pdo->inTransaction()) $pdo->rollBack(); throw $e; }
-    if (ptCfg('pt_shop_comm') === '1') ptCommission($a, $oid, $total);
+    if (ptCfg('pt_shop_comm') === '1') ptCommission($a, $oid, $total, 'shop');
     if ($stock) ptNotify($a, 'order', 'Đã giao: ' . $p['name'], 'Đơn #' . $no . ' đã giao ' . $qty . ' món. Mở Cửa hàng → Đơn của tôi để xem.', false, true);
     else { ptNotify($a, 'order', 'Đã nhận đơn: ' . $p['name'], 'Đơn #' . $no . ' đang chờ xử lý — bạn sẽ nhận thông báo khi giao xong.', false, false);
         ptAdminTg("🛒 Đơn cần giao tay #$no: {$a['email']} — {$p['name']} ×$qty (" . ptMoney($total) . ')' . (trim($note) !== '' ? "\n“" . mb_substr(trim($note), 0, 200) . '”' : ''), true); }
@@ -139,16 +140,21 @@ function ptShopCheckout(array $a, string $coupon = ''): array {
     $pdo = db(); $pdo->beginTransaction();
     $orders = []; $manual = [];
     try {
-        $u = $pdo->prepare('UPDATE pt_accounts SET balance = balance - ?, updated_at = ? WHERE id = ? AND balance >= ?'); $u->execute([$pay, lnow(), $a['id'], $pay]);
+        $u = $pdo->prepare('UPDATE pt_accounts SET balance = balance - ?, cashable = CASE WHEN balance - ? < 0 THEN 0 WHEN balance - ? < cashable THEN balance - ? ELSE cashable END, updated_at = ? WHERE id = ? AND balance >= ?');
+        $u->execute([$pay, $pay, $pay, $pay, lnow(), $a['id'], $pay]);
         if ($u->rowCount() !== 1) {
             $pdo->rollBack(); $short = $pay - (int)(ptAcc((int)$a['id'])['balance'] ?? 0);
             out(['error' => 'Số dư không đủ — cần nạp thêm ' . ptMoney(max(0, $short)) . '.', 'code' => 'need_topup', 'short' => max(0, $short)], 402);
         }
+        $remPay = $pay; $idx = 0; $nPlan = count($plan);
         foreach ($plan as $it) {
+            $idx++;
             $p = $it['p']; $qty = $it['qty']; $pid = (int)$p['id'];
+            $netSub = $total > 0 ? ($idx === $nPlan ? max(0, $remPay) : (int)floor($it['sub'] * $pay / $total)) : 0;
+            $remPay -= $netSub;
             do { $no = gmdate('ymdHis') . random_int(100000, 999999); $e = $pdo->prepare('SELECT COUNT(*) FROM pt_shop_orders WHERE trade_no = ?'); $e->execute([$no]); } while ((int)$e->fetchColumn());
             $pdo->prepare('INSERT INTO pt_shop_orders (trade_no, cart_no, account_id, product_id, product_name, qty, price, total, status, note, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-                ->execute([$no, $cartNo, $a['id'], $pid, $p['name'], $qty, (int)$p['price'], $it['sub'], 'pending', mb_substr($it['note'], 0, 500) ?: null, lnow()]);
+                ->execute([$no, $cartNo, $a['id'], $pid, $p['name'], $qty, (int)$p['price'], $netSub, 'pending', mb_substr($it['note'], 0, 500) ?: null, lnow()]);
             $oid = (int)$pdo->lastInsertId();
             if ($it['stock']) {
                 $ids = $pdo->prepare("SELECT id FROM pt_stock WHERE product_id = ? AND order_id IS NULL ORDER BY id LIMIT $qty"); $ids->execute([$pid]); $ids = $ids->fetchAll(PDO::FETCH_COLUMN);
@@ -159,7 +165,7 @@ function ptShopCheckout(array $a, string $coupon = ''): array {
                 $pdo->prepare("UPDATE pt_shop_orders SET status = 'done', delivered = ?, done_at = ? WHERE id = ?")->execute([json_encode($cont, JSON_UNESCAPED_UNICODE), lnow(), $oid]);
             } else { $manual[] = $p['name'] . ' ×' . $qty; }
             $pdo->prepare('UPDATE pt_products SET sold = sold + ? WHERE id = ?')->execute([$qty, $pid]);
-            $orders[] = ['oid' => $oid, 'sub' => $it['sub'], 'no' => $no];
+            $orders[] = ['oid' => $oid, 'sub' => $netSub, 'no' => $no];
         }
         if ($cpId && $discount > 0) {
             $cu = $pdo->prepare('UPDATE pt_coupons SET uses = uses + 1 WHERE id = ? AND (max_uses = 0 OR uses < max_uses)'); $cu->execute([$cpId]);
@@ -172,7 +178,7 @@ function ptShopCheckout(array $a, string $coupon = ''): array {
     } catch (\App\Core\ApiResponse $e) { if ($pdo->inTransaction()) $pdo->rollBack(); throw $e; }
     catch (Throwable $e) { if ($pdo->inTransaction()) $pdo->rollBack(); throw $e; }
     db()->prepare('DELETE FROM pt_cart WHERE account_id = ?')->execute([$a['id']]);   // mua xong → dọn giỏ
-    if (ptCfg('pt_shop_comm') === '1') foreach ($orders as $o) ptCommission($a, $o['oid'], $o['sub']);
+    if (ptCfg('pt_shop_comm') === '1') foreach ($orders as $o) if ($o['sub'] > 0) ptCommission($a, $o['oid'], $o['sub'], 'shop');
     ptNotify($a, 'order', 'Đã đặt ' . count($plan) . ' sản phẩm', 'Thanh toán ' . ptMoney($pay) . ($discount > 0 ? ' (đã giảm ' . ptMoney($discount) . ')' : '') . '. ' . ($manual ? count($manual) . ' món chờ giao tay — bạn sẽ nhận thông báo khi giao xong.' : 'Hàng trong kho đã giao xong — mở Cửa hàng → Đơn của tôi để xem.'), false, !$manual);
     if ($manual) ptAdminTg("🛒 Đơn giỏ hàng cần giao tay: {$a['email']} — " . implode(', ', array_slice($manual, 0, 20)) . ' (' . ptMoney($pay) . ')', true);
     $outOrders = [];
@@ -190,7 +196,7 @@ function ptShopRoute(string $action): void {
             'X-Content-Type-Options' => 'nosniff', 'Content-Security-Policy' => "default-src 'none'; sandbox"]));
 
     case 'pt_shop':
-        session_write_close_compat();
+        ptRequire(); session_write_close_compat();
         if (ptCfg('pt_shop_on') !== '1') out(['on' => false, 'cats' => [], 'products' => []]);
         $cats = db()->query('SELECT * FROM pt_shop_cats WHERE show_cat = 1 ORDER BY sort, id')->fetchAll(); $ok = array_flip(array_map(fn($c) => (int)$c['id'], $cats));
         $stock = ptStockCounts();
@@ -243,7 +249,7 @@ function ptShopRoute(string $action): void {
         if ($total <= 0) fail('Giỏ hàng trống.');
         $c = ptCouponFind($code); if (!$c) fail('Mã giảm giá không đúng.');
         $d = ptShopCouponDiscount($c, $a, $total);
-        out(['ok' => true, 'code' => $c['code'], 'discount' => $d, 'total' => $total, 'pay' => max(0, $total - $d)]);
+        out(['ok' => true, 'code' => $c['code'], 'percent' => (int)$c['percent'], 'discount' => $d, 'total' => $total, 'pay' => max(0, $total - $d)]);
 
     case 'pt_shop_checkout':   // giỏ hàng: mua tất cả trong giỏ máy chủ, 1 lần thanh toán
         $a = ptRequire(); requirePost(); ptRate('shopbuy:' . $a['id'], 20);
@@ -374,7 +380,7 @@ function ptShopAdminRoute(string $action): void {
 }
 /** Huỷ hoa hồng đang chờ của một đơn cửa hàng bị huỷ */
 function ptCommCancelOrder(int $orderId, int $fromId): void {
-    try { db()->prepare("UPDATE pt_comm_log SET status = 'cancelled' WHERE order_id = ? AND from_id = ? AND status = 'pending'")->execute([$orderId, $fromId]); } catch (Throwable $e) {}
+    try { db()->prepare("UPDATE pt_comm_log SET status = 'cancelled' WHERE order_id = ? AND from_id = ? AND order_kind = 'shop' AND status = 'pending'")->execute([$orderId, $fromId]); } catch (Throwable $e) {}
 }
 
 /* =====================================================================================

@@ -1,16 +1,15 @@
 <?php
 /*
- * Levals VPN — lõi API (tách từ Sweetgram 11.53, 2026-11-14).
+ * Levals VPN — lõi API (tách từ Levals 11.53, 2026-11-14).
  * Chỉ gồm: cổng khách hàng (pt_*), quản trị (admin_pt_*, admin_px_*), node Xboard-Node (px_*).
- * Không còn tài khoản Sweetgram: quản trị viên = khách cổng có vai trò "admin"; chủ trang = admin có email trong
+ * Không còn tài khoản Levals: quản trị viên = khách cổng có vai trò "admin"; chủ trang = admin có email trong
  * cài đặt vpn_owners (hoặc admin có id nhỏ nhất khi chưa đặt).
- * Các hàm chung (setting, out, fail, input, clientIp…) nằm trong core.php (trích từ Sweetgram).
+ * Các hàm chung (setting, out, fail, input, clientIp…) nằm trong core.php (trích từ Levals).
  */
 declare(strict_types=1);
 
-const SCHEMA_VERSION = 26;   // tăng mỗi khi thêm file trong database/migrations
+const SCHEMA_VERSION = 27;   // tăng mỗi khi thêm file trong database/migrations
 require_once __DIR__ . '/core.php';
-require_once __DIR__ . '/vpn_import.php';
 
 function sessReset(array $data): void { \App\Core\SessionBag::reset($data); }
 function sessDestroy(): void { \App\Core\SessionBag::destroy(); }
@@ -18,7 +17,7 @@ function &rq(): array { return $GLOBALS['__rq']; }
 function insertIgnore(): string { return isMysql() ? 'INSERT IGNORE' : 'INSERT OR IGNORE'; }
 
 /* ---------------- Danh tính ---------------- */
-/** Không còn người dùng Sweetgram */
+/** Không còn người dùng Levals */
 function me(): ?string { return null; }
 function isAdmin(?string $u): bool { return false; }
 function adminList(): array { return []; }
@@ -27,7 +26,10 @@ function requireUser(): string { fail('Bạn cần đăng nhập.', 401); }
 /** Quản trị viên = khách cổng vai trò admin (ptAdminActor đặt ADMIN_ACTOR = "khách:email") */
 function requireAdmin(): string {
     $a = function_exists('ptAdminActor') ? ptAdminActor() : null;
-    if (!$a) fail('Chỉ quản trị viên mới dùng được chức năng này.', 403);
+    if (!$a) {
+        $me = function_exists('ptMe') ? ptMe() : null;
+        fail($me ? 'Chỉ quản trị viên mới dùng được chức năng này.' : 'Bạn cần đăng nhập quản trị.', $me ? 403 : 401);
+    }
     return $a;
 }
 /** Chủ trang: admin có email trong vpn_owners (JSON / phẩy), chưa đặt thì admin có id nhỏ nhất */
@@ -269,7 +271,7 @@ function restUrl(string $op, array $params = [], bool $abs = false): string {
     $p = preg_replace_callback('/\{([a-z]+)\}/', function ($x) use (&$params) { $v = (string)($params[$x[1]] ?? ''); unset($params[$x[1]]); return rawurlencode($v); }, $r[1]);
     $q = http_build_query($params, '', '&', PHP_QUERY_RFC3986);
     $u = '/api/v1' . $p . ($q !== '' ? '?' . $q : '');
-    return $abs ? 'https://' . preg_replace('/[^a-z0-9.:-]/i', '', (string)($_SERVER['HTTP_HOST'] ?? 'localhost')) . $u : $u;
+    return $abs ? vpnSafeOrigin() . $u : $u;
 }
 function restFromLegacy(string $s): string { return $s; }
 

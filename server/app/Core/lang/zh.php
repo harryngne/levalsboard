@@ -80,7 +80,7 @@ return [
     'Chưa đặt tên miền cổng khách.' => '尚未设置客户门户域名。',
     'Chỉ bắt lỗi được từ của người kia.' => '只能质疑对方的词语。',
     'Chỉ chấp nhận gói plugin định dạng .zip.' => '仅支持 .zip 格式的插件压缩包。',
-    'Chỉ chủ trang (tài khoản quản trị Sweetgram) mới cấp hoặc thu quyền admin.' => '仅站点所有者（Sweetgram 管理员账号）可以授予或撤销管理员权限。',
+    'Chỉ chủ trang (tài khoản quản trị Levals) mới cấp hoặc thu quyền admin.' => '仅站点所有者（Levals 管理员账号）可以授予或撤销管理员权限。',
     'Chỉ chủ trang mới đổi được đường dẫn quản trị.' => '仅站点所有者可以更改后台管理路径。',
     'Chỉ ghim được tối đa 20 tin nhắn.' => '最多只能置顶 20 条消息。',
     'Chỉ huỷ được đơn đang chờ giao.' => '只能取消待发货的订单。',

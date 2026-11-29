@@ -210,6 +210,44 @@ class NodeWorker
         return '';
     }
 
+    /** SEC-008: Chỉ tin cậy X-Real-IP / X-Forwarded-For từ loopback/trusted proxy và CF-Connecting-IP từ dải Cloudflare hợp lệ */
+    private static function resolveClientIp(TcpConnection $conn, $httpMessage): string
+    {
+        $remote = (string)$conn->getRemoteIp();
+        if ($remote === '') return '';
+        $isTrustedLocal = isLoopback($remote);
+        if (!$isTrustedLocal) {
+            foreach (array_filter(array_map('trim', explode(',', (string)env('TRUSTED_PROXIES', '127.0.0.1')))) as $tp) {
+                if ($tp === '*') break;
+                if (str_contains($tp, '/') ? ipInNet($remote, $tp) : $remote === $tp) {
+                    $isTrustedLocal = true;
+                    break;
+                }
+            }
+        }
+        $candidate = $remote;
+        if ($isTrustedLocal) {
+            $realIp = self::extractHeader($httpMessage, 'x-real-ip');
+            $xff = trim(explode(',', self::extractHeader($httpMessage, 'x-forwarded-for'))[0] ?? '');
+            if ($realIp !== '' && filter_var($realIp, FILTER_VALIDATE_IP)) {
+                $candidate = $realIp;
+            } elseif ($xff !== '' && filter_var($xff, FILTER_VALIDATE_IP)) {
+                $candidate = $xff;
+            }
+        }
+        $cfIp = self::extractHeader($httpMessage, 'cf-connecting-ip');
+        if ($cfIp !== '' && filter_var($cfIp, FILTER_VALIDATE_IP) && ($isTrustedLocal || defined('CF_NETS'))) {
+            $fromCf = false;
+            if (defined('CF_NETS')) {
+                foreach (CF_NETS as $net) {
+                    if (ipInNet($candidate, $net) || ipInNet($remote, $net)) { $fromCf = true; break; }
+                }
+            }
+            if ($fromCf) return $cfIp;
+        }
+        return $candidate;
+    }
+
     public function onWebSocketConnect(TcpConnection $conn, $httpMessage): void
     {
         $conn->maxPackageSize = self::MAX_PACKAGE_BYTES;
@@ -218,11 +256,7 @@ class NodeWorker
         elseif ($httpMessage instanceof \Workerman\Protocols\Http\Request) $qs = (string)$httpMessage->queryString();
         parse_str($qs, $params);
 
-        // Trích xuất IP thật (CF-Connecting-IP / X-Real-IP / X-Forwarded-For / socket peer) để chống dò token
-        $cfIp = self::extractHeader($httpMessage, 'cf-connecting-ip');
-        $realIp = self::extractHeader($httpMessage, 'x-real-ip');
-        $xff = trim(explode(',', self::extractHeader($httpMessage, 'x-forwarded-for'))[0] ?? '');
-        $clientIp = $cfIp !== '' ? $cfIp : ($realIp !== '' ? $realIp : ($xff !== '' ? $xff : (string)$conn->getRemoteIp()));
+        $clientIp = self::resolveClientIp($conn, $httpMessage);
         if ($this->isIpBanned($clientIp)) {
             if (isset($conn->authTimer)) Timer::del($conn->authTimer);
             $conn->close("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n", true);
@@ -270,7 +304,8 @@ class NodeWorker
             $conn->close(json_encode(['event' => 'error', 'data' => ['message' => 'node not found']]));
             return;
         }
-        $isMaster = ($token !== '' && $serverToken !== '' && hash_equals($serverToken, $token));
+        $nodeTok = (string)($node['node_token'] ?? '');
+        $isMaster = ($token !== '' && (($serverToken !== '' && hash_equals($serverToken, $token)) || ($nodeTok !== '' && hash_equals($nodeTok, $token))));
         if (!$isMaster) {
             $this->recordAuthFail($clientIp);
             $conn->close(json_encode(['event' => 'error', 'data' => ['message' => 'invalid token']]));

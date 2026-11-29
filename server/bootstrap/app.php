@@ -14,8 +14,12 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         // Sau Cloudflare / nginx: tin header X-Forwarded-* để biết HTTPS và IP thật
         $middleware->trustProxies(at: env('TRUSTED_PROXIES', '127.0.0.1'));
-        // Cookie do trang vỏ (JS) đặt — không mã hoá, nếu không Laravel sẽ bỏ qua nó
-        $middleware->encryptCookies(except: ['sg_shell', 'll_lang', env('SESSION_COOKIE', 'vpn_session')]);
+        // Cookie do trang vỏ (JS) đặt — không mã hoá; riêng cookie phiên bắt buộc mã hoá nếu SESSION_DRIVER=cookie
+        $cookieExcept = ['sg_shell', 'll_lang'];
+        if (strtolower((string)env('SESSION_DRIVER', 'file')) !== 'cookie') {
+            $cookieExcept[] = env('SESSION_COOKIE', 'vpn_session');
+        }
+        $middleware->encryptCookies(except: $cookieExcept);
         // 2.2.1: cookie phiên dạng thường (đọc được cookie mã hoá cũ), bỏ cookie XSRF-TOKEN + header nhận diện
         $middleware->web(replace: [\Illuminate\Cookie\Middleware\EncryptCookies::class => \App\Http\Middleware\EncryptCookies::class]);
         $middleware->web(append: [\App\Http\Middleware\InitializePlugins::class]);
@@ -32,6 +36,7 @@ return Application::configure(basePath: dirname(__DIR__))
             } catch (\Throwable $_) {
                 error_log('[vpn] ' . get_class($e) . ': ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
             }
+            if (function_exists('vpnAlertException')) vpnAlertException($e);   // báo lỗi 500 về Telegram admin (chống spam)
             return false;
         });
         $exceptions->render(function (\Throwable $e, Request $request) {

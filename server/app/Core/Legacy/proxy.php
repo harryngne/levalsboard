@@ -36,7 +36,10 @@ function pxWsInfo(): array {
     if (setting('px_ws_on', '1') !== '1') return ['enabled' => false];
     try { if (!\Illuminate\Support\Facades\Cache::has(\App\WebSocket\NodeWorker::HEARTBEAT_CACHE_KEY)) return ['enabled' => false]; } catch (\Throwable $e) { return ['enabled' => false]; }
     $u = trim((string)setting('px_ws_url', ''));
-    if ($u === '') { $h = (string)($_SERVER['HTTP_HOST'] ?? ''); if ($h === '') return ['enabled' => false]; $u = 'wss://' . $h . '/ws'; }
+    if ($u === '') {
+        $orig = vpnSafeOrigin((string)setting('px_panel_host', ''));
+        $u = preg_replace('#^http#i', 'ws', rtrim($orig, '/')) . '/ws';
+    }
     return ['enabled' => true, 'ws_url' => $u];
 }
 /** 2.0.2 · Chặn QUIC (UDP 443) trên node có đường ra. 2.0.3 tạm tắt mặc định; 2.7.2 bật lại theo yêu cầu (migration 000590 đặt px_block_quic = 1, tắt được trong Cài đặt Proxy) */
@@ -75,7 +78,7 @@ function pxDefaults(string $type): array {
         'vmess' => ['tls' => 0, 'network' => 'tcp', 'network_settings' => null, 'tls_settings' => $tlsS, 'multiplex' => $mux, 'utls' => $utls],
         'vless' => ['tls' => 2, 'flow' => 'xtls-rprx-vision', 'network' => 'tcp', 'network_settings' => null, 'tls_settings' => $tlsS, 'reality_settings' => $reality,
             'encryption' => ['enabled' => false, 'encryption' => null, 'decryption' => null], 'multiplex' => $mux, 'utls' => ['enabled' => true, 'fingerprint' => 'chrome']],
-        'shadowsocks' => ['cipher' => '2022-blake3-aes-128-gcm', 'plugin' => null, 'plugin_opts' => null],
+        'shadowsocks' => ['cipher' => '2022-blake3-aes-128-gcm', 'plugin' => null, 'plugin_opts' => null, 'server_psk' => ''],
         'hysteria' => ['version' => 2, 'bandwidth' => ['up' => null, 'down' => null], 'obfs' => ['open' => false, 'type' => 'salamander', 'password' => null], 'tls' => $tlsS, 'hop_interval' => null],
         'tuic' => ['version' => 5, 'congestion_control' => 'bbr', 'alpn' => ['h3'], 'udp_relay_mode' => 'native', 'tls' => $tlsS],
         'anytls' => ['tls_mode' => 1, 'padding_scheme' => ['stop=8', '0=30-30', '1=100-400', '2=400-500,c,500-1000,c,500-1000,c,500-1000,c,500-1000', '3=9-9,500-1000', '4=500-1000', '5=500-1000', '6=500-1000', '7=500-1000'], 'tls' => $tlsS, 'network' => 'tcp', 'network_settings' => null, 'reality_settings' => $reality],
@@ -106,6 +109,13 @@ function pxMerge(array $def, $in): array {
 function pxCleanSettings(string $type, $in): array {
     $raw = is_array($in) ? $in : [];
     $ps = pxMerge(pxDefaults($type), $raw);
+    if ($type === 'shadowsocks' && isset(PX_SS2022[$ps['cipher'] ?? ''])) {
+        $needLen = PX_SS2022[$ps['cipher']][0];
+        $decPsk = !empty($ps['server_psk']) ? base64_decode((string)$ps['server_psk'], true) : false;
+        if (!is_string($decPsk) || strlen($decPsk) !== $needLen) {
+            $ps['server_psk'] = base64_encode(random_bytes($needLen));
+        }
+    }
     $lip = trim((string)($raw['listen_ip'] ?? ''));
     if ($lip !== '' && !filter_var($lip, FILTER_VALIDATE_IP)) fail('IP lắng nghe (listen_ip) không hợp lệ.');
     $ps['listen_ip'] = $lip;
@@ -134,6 +144,11 @@ function pxCleanSettings(string $type, $in): array {
 }
 
 /* ======================= Node ======================= */
+/** Flow Vision chỉ hợp lệ với VLESS trên network tcp (TLS/Reality). Transport khác (ws/grpc/httpupgrade/xhttp/h2/quic) → bỏ flow, nếu không client (Mihomo/sing-box/v2rayN) từ chối. */
+function pxFlow(array $ps): string {
+    $f = (string)($ps['flow'] ?? '');
+    return ($f !== '' && (($ps['network'] ?? 'tcp') === 'tcp')) ? $f : '';
+}
 function pxNodeRow(array $r): array {
     $r['id'] = (int)$r['id']; $r['server_port'] = (int)$r['server_port']; $r['rate'] = (float)$r['rate'];
     $r['tags'] = pxJ($r['tags'], []); $r['group_ids'] = array_map('intval', pxJ($r['group_ids'], [])); $r['route_ids'] = array_map('intval', pxJ($r['route_ids'], []));
@@ -152,6 +167,7 @@ function pxNodeRow(array $r): array {
     $r['machine_id'] = isset($r['machine_id']) && $r['machine_id'] !== null ? (int)$r['machine_id'] : null;
     $r['transfer_enable'] = isset($r['transfer_enable']) && $r['transfer_enable'] !== null ? (int)$r['transfer_enable'] : null;
     $r['rate_time_enable'] = !empty($r['rate_time_enable']); $r['rate_time_ranges'] = pxJ($r['rate_time_ranges'] ?? null, []);
+    $r['node_token'] = (string)($r['node_token'] ?? '');
     unset($r['offline_alert']);
     return $r;
 }
@@ -170,7 +186,27 @@ function pxCurrentRate(array $n): float {
 function pxNodeOver(array $n): bool { return ($n['transfer_enable'] ?? 0) > 0 && $n['u'] + $n['d'] >= $n['transfer_enable']; }
 function pxNode(int $id): ?array { $s = db()->prepare('SELECT * FROM px_nodes WHERE id = ?'); $s->execute([$id]); $r = $s->fetch(); return $r ? pxNodeRow($r) : null; }
 function pxNodes(): array { return array_map('pxNodeRow', db()->query('SELECT * FROM px_nodes ORDER BY sort, id')->fetchAll()); }
-function pxServerKey(array $node, int $len): string { return base64_encode(substr(md5((string)$node['created_ts']), 0, $len)); }
+function pxServerKey(array $node, int $len): string {
+    $psk = (string)($node['protocol_settings']['server_psk'] ?? '');
+    $dec = $psk !== '' ? base64_decode($psk, true) : false;
+    if (is_string($dec) && strlen($dec) === $len) return $psk;
+    $targetId = (int)(!empty($node['parent_id']) ? $node['parent_id'] : ($node['id'] ?? 0));
+    if ($targetId > 0) {
+        try {
+            $st = db()->prepare('SELECT protocol_settings FROM px_nodes WHERE id = ?');
+            $st->execute([$targetId]);
+            $curPs = pxJ($st->fetchColumn() ?: null, []);
+            $curPsk = (string)($curPs['server_psk'] ?? '');
+            $curDec = $curPsk !== '' ? base64_decode($curPsk, true) : false;
+            if (is_string($curDec) && strlen($curDec) === $len) return $curPsk;
+            $newPsk = base64_encode(random_bytes($len));
+            $curPs['server_psk'] = $newPsk;
+            db()->prepare('UPDATE px_nodes SET protocol_settings = ? WHERE id = ?')->execute([json_encode($curPs, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $targetId]);
+            return $newPsk;
+        } catch (\Throwable $e) {}
+    }
+    return base64_encode(substr(hash_hmac('sha256', 'px-ss2022:' . ($node['id'] ?? 0) . ':' . ($node['created_ts'] ?? 0), (string)config('app.key'), true), 0, $len));
+}
 
 /** Cấu hình gửi cho node — chuyển từ ServerService::buildNodeConfig (Xboard) */
 function pxNodeConfig(array $node): array {
@@ -189,7 +225,7 @@ function pxNodeConfig(array $node): array {
             'server_key' => isset(PX_SS2022[$ps['cipher']]) ? pxServerKey($node, PX_SS2022[$ps['cipher']][0]) : null],
         'vmess' => $base + ['tls' => (int)$ps['tls'], 'tls_settings' => $ps['tls_settings'], 'multiplex' => $ps['multiplex']],
         'trojan' => $base + ['host' => $node['host'], 'server_name' => pxGet($ps, 'tls_settings.server_name'), 'multiplex' => $ps['multiplex'], 'tls' => (int)$ps['tls'], 'tls_settings' => $tlsOf()],
-        'vless' => $base + ['tls' => (int)$ps['tls'], 'flow' => $ps['flow'], 'decryption' => pxGet($ps, 'encryption.enabled') ? pxGet($ps, 'encryption.decryption') : null, 'tls_settings' => $tlsOf(), 'multiplex' => $ps['multiplex']],
+        'vless' => $base + ['tls' => (int)$ps['tls'], 'flow' => pxFlow($ps), 'decryption' => pxGet($ps, 'encryption.enabled') ? pxGet($ps, 'encryption.decryption') : null, 'tls_settings' => $tlsOf(), 'multiplex' => $ps['multiplex']],
         'hysteria' => $base + ['version' => (int)$ps['version'], 'host' => $node['host'], 'server_name' => pxGet($ps, 'tls.server_name'), 'tls_settings' => $ps['tls'],
             'up_mbps' => (int)pxGet($ps, 'bandwidth.up', 0), 'down_mbps' => (int)pxGet($ps, 'bandwidth.down', 0)]
             + ((int)$ps['version'] === 1 ? ['obfs' => pxGet($ps, 'obfs.password')] : ['obfs' => pxGet($ps, 'obfs.open') ? pxGet($ps, 'obfs.type') : null, 'obfs-password' => pxGet($ps, 'obfs.password')]),
@@ -245,11 +281,8 @@ function pxNodeConfig(array $node): array {
         $allowR = array_values(array_filter($fetched, fn($x) => $x['action'] === 'allow'));
         $otherR = array_values(array_filter($fetched, fn($x) => $x['action'] !== 'allow'));
         $r['routes'] = pxoIsNativeNode($node) ? array_merge($allowR, $otherR) : $otherR;
-        if (pxoIsNativeNode($node) && $allowR) {
-            $wl = [];
-            foreach ($allowR as $ar) foreach ((array)$ar['match'] as $wm) { $wm = trim((string)$wm); if ($wm !== '') $wl[] = $wm; }
-            if ($wl) $r['whitelist_rules'] = array_values(array_unique($wl));
-        }
+        // levals-node đọc whitelist_rules là Vec<RouteRule> (object), không phải string[] → gửi đúng các RouteRule allow
+        if (pxoIsNativeNode($node) && $allowR) $r['whitelist_rules'] = array_values($allowR);
     }
     if (!empty($node['custom_outbounds'])) $r['custom_outbounds'] = $node['custom_outbounds'];
     if (!empty($node['custom_routes'])) $r['custom_routes'] = $node['custom_routes'];
@@ -323,19 +356,53 @@ function pxTombApi(array $t, string $what): never {
 }
 function pxNodeAuth(string $what = ''): array {
     $in = input();
-    $tok = (string)($_GET['token'] ?? $in['token'] ?? '');
+    $hdrTok = trim((string)($_SERVER['HTTP_X_NODE_TOKEN'] ?? ''));
+    if ($hdrTok === '' && str_starts_with(strtolower((string)($_SERVER['HTTP_AUTHORIZATION'] ?? '')), 'bearer ')) {
+        $hdrTok = trim(substr((string)$_SERVER['HTTP_AUTHORIZATION'], 7));
+    }
+    $tok = $hdrTok !== '' ? $hdrTok : (string)($_GET['token'] ?? $in['token'] ?? '');
     $mid = (int)($_GET['machine_id'] ?? $in['machine_id'] ?? 0);
     if ($mid) return pxMachineApi($mid, $tok, $what);   // 11.13: chế độ machine (token riêng của máy)
     if (str_starts_with($what, 'machine_')) pxReply(['message' => 'machine_id required'], 400);
-    if ($tok === '' || !hash_equals(pxToken(), $tok)) pxReply(['message' => 'Invalid token'], 403);
     $id = (int)($_GET['node_id'] ?? $in['node_id'] ?? 0);
     $type = pxNormType((string)($_GET['node_type'] ?? $in['node_type'] ?? ''));
     if ($type === '__bad') pxReply(['message' => 'Invalid node type specified'], 422);
     $n = $id ? pxNode($id) : null;
+    $nodeTok = $n ? (string)($n['node_token'] ?? '') : '';
+    $validTok = $tok !== '' && (hash_equals(pxToken(), $tok) || ($nodeTok !== '' && hash_equals($nodeTok, $tok)));
+    if (!$validTok) pxReply(['message' => 'Invalid token'], 403);
     if (!$n && $id && ($t = pxTomb($id))) pxTombApi($t, $what);   // 11.53
     if (!$n || ($type && $n['type'] !== $type)) pxReply(['message' => 'Server does not exist'], 400);
     if ($n['parent_id']) pxReply(['message' => "Node #{$n['id']} is a transit entry — install xboard-node on its parent node #{$n['parent_id']}, and forward ports on the transit server instead"], 400);
     return $n;
+}
+/** SEC-006: Lọc danh sách user_id do node báo cáo — chỉ chấp nhận người dùng đang bật và thuộc nhóm được phép của node (kể cả qua node trung chuyển) */
+function pxAllowedNodeUidMap(array $n): array {
+    if (!empty($n['disabled'])) return [];
+    $key = 'vpn:px_node_uids:' . (int)$n['id'] . ':' . pxUsersVersion();
+    try { $hit = \Illuminate\Support\Facades\Cache::get($key); if (is_array($hit)) return $hit; } catch (\Throwable $e) {}
+    $sql = 'SELECT id FROM px_users WHERE enabled = 1';
+    $groups = $n['group_ids'] ?? [];
+    $all = !$groups;
+    foreach (pxNodes() as $c) if ($c['parent_id'] === $n['id'] && $c['group_ids'] && empty($c['disabled'])) $groups = array_merge($groups, $c['group_ids']);
+    if (!$all && $groups) {
+        $sql .= ' AND (group_id IS NULL OR group_id IN (' . implode(',', array_map('intval', array_unique($groups))) . '))';
+    }
+    $map = [];
+    foreach (db()->query($sql)->fetchAll(PDO::FETCH_COLUMN) as $uid) $map[(int)$uid] = true;
+    try { \Illuminate\Support\Facades\Cache::put($key, $map, 30); } catch (\Throwable $e) {}
+    return $map;
+}
+function pxFilterNodeUserMap(array $n, array $data): array {
+    if (!$data) return [];
+    $allow = pxAllowedNodeUidMap($n);
+    if (!$allow) return [];
+    $out = [];
+    foreach ($data as $uid => $val) {
+        $u = (int)$uid;
+        if (isset($allow[$u])) $out[$u] = $val;
+    }
+    return $out;
 }
 function pxTouch(array $n, bool $push = false): void {
     db()->prepare('UPDATE px_nodes SET last_check_at = ?' . ($push ? ', last_push_at = ?' : '') . ' WHERE id = ?')->execute($push ? [lnow(), lnow(), $n['id']] : [lnow(), $n['id']]);
@@ -347,6 +414,7 @@ function pxTouch(array $n, bool $push = false): void {
 function pxTrafficIn(array $n, $data): void {
     $clean = [];
     if (is_array($data)) foreach ($data as $uid => $v) if (is_array($v) && count($v) === 2 && is_numeric($v[0]) && is_numeric($v[1]) && ($v[0] > 0 || $v[1] > 0)) $clean[(int)$uid] = [max(0, (float)$v[0]), max(0, (float)$v[1])];
+    $clean = pxFilterNodeUserMap($n, $clean);
     if (!$clean) return;
     $node = ['id' => (int)$n['id'], 'rate' => max(0.0, pxCurrentRate($n))];
     $day = gmdate('Y-m-d'); $ts = time();
@@ -406,6 +474,7 @@ function pxUsersBump(): void { try { \Illuminate\Support\Facades\Cache::forever(
 function pxUsersVersion(): string { try { return (string)\Illuminate\Support\Facades\Cache::get('vpn:px_users_v', '0'); } catch (\Throwable $e) { return (string)microtime(true); } }
 function pxAlive(array $n, $data): void {
     if (!is_array($data)) return;
+    $data = pxFilterNodeUserMap($n, $data);
     $pdo = db();
     $pdo->prepare('DELETE FROM px_alive WHERE node_id = ?')->execute([$n['id']]);
     $ins = $pdo->prepare('INSERT INTO px_alive (user_id, node_id, ips, at) VALUES (?,?,?,?)');
@@ -419,8 +488,9 @@ function pxAlive(array $n, $data): void {
  *  báo cáo không có cả alive lẫn online = node không còn ai kết nối. */
 function pxOnlineTouch(array $n, $online, bool $hadAlive): void {
     $pdo = db();
-    if (is_array($online) && $online) {
-        $ids = array_values(array_unique(array_map('intval', array_keys($online))));
+    $filtered = is_array($online) ? pxFilterNodeUserMap($n, $online) : [];
+    if ($filtered) {
+        $ids = array_values(array_unique(array_map('intval', array_keys($filtered))));
         $in = implode(',', $ids);
         $pdo->prepare("UPDATE px_alive SET at = ? WHERE node_id = ? AND user_id IN ($in)")->execute([lnow(), $n['id']]);
         $pdo->prepare("DELETE FROM px_alive WHERE node_id = ? AND user_id NOT IN ($in)")->execute([$n['id']]);
@@ -477,9 +547,13 @@ function pxNodeApi(string $what): never {
         case 'alive': pxTouch($n, true); pxAlive($n, array_diff_key($in, array_flip(['token', 'node_id', 'node_type', 'machine_id', '__px']))); pxReply(['data' => true]);
         case 'alivelist':
             $since = gmdate('Y-m-d H:i:s', time() - 3 * pxIntervals()['push_interval'] - 60);
+            $allow = pxAllowedNodeUidMap($n);
             $cnt = [];
-            foreach (db()->query("SELECT a.user_id, a.ips FROM px_alive a JOIN px_users u ON u.id = a.user_id WHERE u.device_limit > 0 AND a.at > '$since'")->fetchAll() as $r)
-                foreach (pxJ($r['ips'], []) as $ip) $cnt[(int)$r['user_id']][$ip] = 1;
+            foreach (db()->query("SELECT a.user_id, a.ips FROM px_alive a JOIN px_users u ON u.id = a.user_id WHERE u.device_limit > 0 AND a.at > '$since'")->fetchAll() as $r) {
+                $uid = (int)$r['user_id'];
+                if (!isset($allow[$uid])) continue;
+                foreach (pxJ($r['ips'], []) as $ip) $cnt[$uid][$ip] = 1;
+            }
             pxReply(['alive' => (object)array_map('count', $cnt)]);
         case 'status': pxTouch($n, true); pxStatus($n, $in); pxReply(['data' => true, 'code' => 0, 'message' => 'success']);
         case 'kconfig':   // 11.42: file cấu hình bổ sung của nhân (kernel.custom_config) — script đồng bộ trên máy node tải mỗi phút
@@ -526,6 +600,12 @@ function pxGeo(string $host): string {
         return $st === 200 && preg_match('/^[A-Z]{2}$/', (string)($j['country'] ?? '')) ? $j['country'] : '';
     });
 }
+/** Quốc gia theo IP CHỈ đọc từ cache (không gọi HTTP) — dùng cho danh sách dài (log tải link) để không nghẽn */
+function pxGeoCached(string $ip): string {
+    if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) return '';
+    $v = cache()->get('pxgeo:' . $ip);
+    return (is_string($v) && preg_match('/^[A-Z]{2}$/', $v)) ? $v : '';
+}
 function pxUserServers(array $u): array {
     $out = []; $all = pxNodes(); $byId = array_column($all, null, 'id');
     foreach ($all as $n) {
@@ -568,7 +648,7 @@ function pxLink(array $n): string {
     switch ($n['type']) {
         case 'vless':
             $q = ['encryption' => pxGet($ps, 'encryption.enabled') ? (pxGet($ps, 'encryption.encryption') ?: 'none') : 'none', 'security' => 'none'];
-            if ($ps['flow']) $q['flow'] = $ps['flow'];
+            if ($f = pxFlow($ps)) $q['flow'] = $f;
             if ((int)$ps['tls'] === 1) { $q['security'] = 'tls'; if ($s = pxGet($ps, 'tls_settings.server_name')) $q['sni'] = $s; if (pxGet($ps, 'tls_settings.allow_insecure')) $q['allowInsecure'] = '1'; }
             if ((int)$ps['tls'] === 2) { $q['security'] = 'reality'; $q['pbk'] = pxGet($ps, 'reality_settings.public_key'); $q['sid'] = pxGet($ps, 'reality_settings.short_id'); $q['sni'] = pxGet($ps, 'reality_settings.server_name'); $q['spx'] = '/'; }
             if ((int)$ps['tls'] && ($fp = pxFp($ps))) $q['fp'] = $fp;
@@ -658,7 +738,7 @@ function pxClash(array $n): ?array {
             if ($fp) $a['client-fingerprint'] = $fp; $mux($a); $net($a); return $a;
         case 'vless':
             $a = $b + ['type' => 'vless', 'uuid' => $pw, 'udp' => true, 'tls' => false, 'encryption' => pxGet($ps, 'encryption.enabled') ? (pxGet($ps, 'encryption.encryption') ?: 'none') : 'none'];
-            if ($ps['flow']) $a['flow'] = $ps['flow'];
+            if ($f = pxFlow($ps)) $a['flow'] = $f;
             if ((int)$ps['tls'] === 1) { $a['tls'] = true; $a['skip-cert-verify'] = (bool)pxGet($ps, 'tls_settings.allow_insecure'); if ($s = pxGet($ps, 'tls_settings.server_name')) $a['servername'] = $s; }
             if ((int)$ps['tls'] === 2) { $a['tls'] = true; $a['servername'] = pxGet($ps, 'reality_settings.server_name'); $a['reality-opts'] = ['public-key' => pxGet($ps, 'reality_settings.public_key'), 'short-id' => (string)pxGet($ps, 'reality_settings.short_id', '')]; }
             if ((int)$ps['tls'] && $fp) $a['client-fingerprint'] = $fp; $net($a); $mux($a); return $a;
@@ -711,7 +791,7 @@ function pxSingbox(array $n): ?array {
     };
     switch ($n['type']) {
         case 'vless':
-            $a = $b + ['type' => 'vless', 'uuid' => $pw, 'packet_encoding' => 'xudp']; if ($ps['flow']) $a['flow'] = $ps['flow'];
+            $a = $b + ['type' => 'vless', 'uuid' => $pw, 'packet_encoding' => 'xudp']; if ($f = pxFlow($ps)) $a['flow'] = $f;
             if ((int)$ps['tls'] === 1) $a['tls'] = $tls(pxGet($ps, 'tls_settings.server_name'), (bool)pxGet($ps, 'tls_settings.allow_insecure'));
             if ((int)$ps['tls'] === 2) $a['tls'] = $tls(pxGet($ps, 'reality_settings.server_name'), false, $ps['reality_settings']);
             if ($t = $tr()) $a['transport'] = $t; if (($ps['network'] ?? '') === 'xhttp') return null;   // sing-box chưa có xhttp
@@ -782,7 +862,7 @@ function pxYaml($v, int $ind = 0): string {
     return $out;
 }
 
-/** Tên hồ sơ trong app: px_sub_title → tên cổng khách (pt_title) → Sweetgram */
+/** Tên hồ sơ trong app: px_sub_title → tên cổng khách (pt_title) → Levals */
 function pxSubName(): string { return (string)setting('px_sub_title', '') ?: ((string)setting('pt_title', '') ?: (string)(config('app.name') ?: 'Levals VPN')); }   // 2.6.0: tên mặc định theo APP_NAME (.env)
 /* 1.9.10 · Link đăng ký theo đúng luồng Xboard (Helper::getSubscribeUrl + route client.subscribe):
  *  - px_sub_path (Xboard subscribe_path): đường dẫn ngắn → <tên miền>/<path>/<token>; để trống = kiểu cũ /api/v1/client/subscribe?token=<token>
@@ -804,14 +884,12 @@ function pxSubUrl(string $token, ?string $base = null): string {
 function pxSubBase(bool $random = false): string {
     $list = pxSubUrls();
     if ($list) { $b = $random ? $list[array_rand($list)] : $list[0]; return rtrim(pxSubPattern($b), '/'); }
-    $h = (string)($_SERVER['HTTP_HOST'] ?? '');
-    return rtrim($h !== '' ? ((($_SERVER['HTTPS'] ?? '') === 'on' || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https') ? 'https://' : 'http://') . $h : rtrim((string)env('APP_URL', ''), '/'), '/');
+    return rtrim(vpnSafeOrigin(), '/');
 }
 /** 11.14.1: địa chỉ panel cho node (apiHost) — tách được khỏi tên miền web; trống = tên miền đang mở */
 function pxPanelUrl(): string {
     $b = rtrim(trim((string)setting('px_panel_url', '')), '/'); if ($b !== '') return $b;
-    $h = (string)($_SERVER['HTTP_HOST'] ?? '');
-    return $h !== '' ? (((($_SERVER['HTTPS'] ?? '') === 'on' || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https') ? 'https://' : 'http://') . $h) : rtrim((string)env('APP_URL', ''), '/');
+    return rtrim(vpnSafeOrigin(), '/');
 }
 function pxUserRow(array $r): array {
     foreach (['id', 'group_id', 'transfer_enable', 'u', 'd', 'speed_limit', 'device_limit', 'tcp_limit', 'reset_day', 'enabled', 'addon', 'reset_month'] as $k) if (array_key_exists($k, $r)) $r[$k] = $r[$k] === null ? null : (int)$r[$k];
@@ -846,6 +924,14 @@ function pxSubBuild(array $u): \Symfony\Component\HttpFoundation\Response {
     $expired = $u['expired_at'] && strtotime($u['expired_at'] . ' UTC') <= time();
     $over = $u['transfer_enable'] > 0 && $u['u'] + $u['d'] >= $u['transfer_enable'];
     $servers = (!$u['enabled'] || $expired || $over) ? [] : pxUserServers($u);
+    // Flow Vision chỉ hợp lệ với VLESS trên tcp (TLS/Reality); transport khác (ws/grpc/httpupgrade/xhttp/h2/quic)
+    // nếu còn flow thì Mihomo / sing-box / v2rayN từ chối link → bỏ flow ngay từ nguồn cho mọi định dạng xuất
+    foreach ($servers as &$sv) {
+        if (($sv['type'] ?? '') === 'vless' && ($sv['protocol_settings']['network'] ?? 'tcp') !== 'tcp') {
+            $sv['protocol_settings']['flow'] = null;
+        }
+    }
+    unset($sv);
     // 11.32: gắn emoji cờ trước tên node (Shadowrocket, Clash, sing-box… lấy cờ ở đầu tên làm biểu tượng) — tắt bằng px_flag_name = 0
     if ((string)setting('px_flag_name', '1') === '1') foreach ($servers as &$sv) { if (($f = pxFlag((string)($sv['country'] ?? ''))) !== '' && !pxHasFlag((string)$sv['name'])) $sv['name'] = $f . ' ' . $sv['name']; } unset($sv);
     $exp = $u['expired_at'] ? strtotime($u['expired_at'] . ' UTC') : 0;
@@ -1045,10 +1131,11 @@ function pxKernelCustom(array $n): array {
  *  11.49 (v3): nhiều node trên cùng VPS — mỗi node một script xbn-kcfg-<id>.sh + file custom riêng (chèn custom_config đúng instance của node trong config.yml),
  *  khoá flock, card chỉ gỡ khi không node nào trên máy còn dùng. */
 function pxKcfgScript(array $n): string {
-    $id = (int)$n['id']; $q = '?node_id=' . $id . '&token=' . rawurlencode(pxToken()); $b = rtrim(pxPanelUrl(), '/') . '/api/v2/server/';
+    $id = (int)$n['id']; $nt = !empty($n['node_token']) ? (string)$n['node_token'] : pxToken();
+    $q = '?node_id=' . $id . '&token=' . rawurlencode($nt); $b = rtrim(pxPanelUrl(), '/') . '/api/v2/server/';
     $sh = <<<'SH'
 #!/bin/bash
-# Sweetgram v4: đồng bộ cấu hình bổ sung của nhân (DNS, chặn IP, outbound) + WireGuard kernel từ panel cho node #__ID__
+# Levals v4: đồng bộ cấu hình bổ sung của nhân (DNS, chặn IP, outbound) + WireGuard kernel từ panel cho node #__ID__
 NID=__ID__
 U='__U__'; W='__W__'
 Y=/etc/xboard-node/config.yml; S=/var/lib/xbn-kcfg; mkdir -p "$S"
@@ -1277,8 +1364,15 @@ function proxyRoute(string $action): void {
             !empty($in['show']) ? 1 : 0, (int)($in['sort'] ?? 0), $parent ? $parent['id'] : null,
             in_array($in['kernel'] ?? '', ['native', 'xray', 'singbox'], true) ? $in['kernel'] : 'native', ($dOut = trim((string)($in['default_out'] ?? ''))) !== '' && !$parent && isset(pxoByTag()[strtolower($dOut)]) ? $dOut : null, lnow()];
         if ($id && !$parent) db()->prepare('UPDATE px_nodes SET type = ?, server_port = ? WHERE parent_id = ?')->execute([$type, $sp, $id]);   // node trung chuyển theo node cha
-        if ($id) { db()->prepare('UPDATE px_nodes SET name=?, type=?, host=?, port=?, server_port=?, rate=?, tags=?, group_ids=?, route_ids=?, protocol_settings=?, cert_config=?, custom_outbounds=?, custom_routes=?, show_node=?, sort=?, parent_id=?, kernel=?, default_out=?, updated_at=? WHERE id = ?')->execute([...$vals, $id]); adminLog('px_node', "sửa node #$id $name"); }
-        else { db()->prepare('INSERT INTO px_nodes (name, type, host, port, server_port, rate, tags, group_ids, route_ids, protocol_settings, cert_config, custom_outbounds, custom_routes, show_node, sort, parent_id, kernel, default_out, updated_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')->execute([...$vals, lnow()]); $id = (int)db()->lastInsertId(); adminLog('px_node', "thêm node #$id $name ($type)"); }
+        if ($id) {
+            db()->prepare('UPDATE px_nodes SET name=?, type=?, host=?, port=?, server_port=?, rate=?, tags=?, group_ids=?, route_ids=?, protocol_settings=?, cert_config=?, custom_outbounds=?, custom_routes=?, show_node=?, sort=?, parent_id=?, kernel=?, default_out=?, updated_at=? WHERE id = ?')->execute([...$vals, $id]);
+            if (!empty($in['regen_token'])) db()->prepare('UPDATE px_nodes SET node_token = ? WHERE id = ?')->execute([bin2hex(random_bytes(16)), $id]);
+            adminLog('px_node', "sửa node #$id $name");
+        } else {
+            db()->prepare('INSERT INTO px_nodes (name, type, host, port, server_port, rate, tags, group_ids, route_ids, protocol_settings, cert_config, custom_outbounds, custom_routes, show_node, sort, parent_id, kernel, default_out, updated_at, created_at, node_token) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')->execute([...$vals, lnow(), bin2hex(random_bytes(16))]);
+            $id = (int)db()->lastInsertId();
+            adminLog('px_node', "thêm node #$id $name ($type)");
+        }
         if (array_key_exists('dns_cfg', $in)) {   // 11.42
             $d = is_array($in['dns_cfg']) ? $in['dns_cfg'] : [];
             $servers = array_values(array_slice(array_filter(array_map(fn($x) => trim((string)$x), (array)($d['servers'] ?? [])), fn($x) => preg_match('#^[A-Za-z0-9.:\[\]/_+-]{2,200}$#', $x)), 0, 6));
@@ -1318,6 +1412,11 @@ function proxyRoute(string $action): void {
         $s = db()->prepare('SELECT * FROM px_nodes WHERE id = ?'); $s->execute([$n['id']]); $r = $s->fetch();
         unset($r['id'], $r['u'], $r['d'], $r['status'], $r['metrics'], $r['online'], $r['last_check_at'], $r['last_push_at']);
         $r['name'] = mb_substr($r['name'] . ' (bản sao)', 0, 80); $r['show_node'] = 0; $r['created_at'] = $r['updated_at'] = lnow();
+        $r['node_token'] = bin2hex(random_bytes(16));
+        if (($r['type'] ?? '') === 'shadowsocks') {
+            $cps = pxJ($r['protocol_settings'] ?? null, []);
+            if (isset(PX_SS2022[$cps['cipher'] ?? ''])) { $cps['server_psk'] = base64_encode(random_bytes(PX_SS2022[$cps['cipher']][0])); $r['protocol_settings'] = json_encode($cps, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES); }
+        }
         db()->prepare('INSERT INTO px_nodes (' . implode(',', array_keys($r)) . ') VALUES (' . implode(',', array_fill(0, count($r), '?')) . ')')->execute(array_values($r));
         out(['ok' => true]);
 

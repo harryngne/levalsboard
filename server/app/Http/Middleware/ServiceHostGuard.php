@@ -9,7 +9,7 @@ use Symfony\Component\HttpFoundation\Response;
 /**
  * 11.19 · Tên miền dịch vụ (link đăng ký px_sub_url, địa chỉ panel cho node px_panel_url) chỉ phục vụ đúng việc của nó:
  * /s/<mã>, API của Xboard-Node (/api/v1|v2/server/…) và webhook cổng khách. Mọi đường dẫn khác → trang lỗi trung tính
- * (không lộ app Sweetgram, không có nút về trang chủ Sweetgram), đúng mã HTTP.
+ * (không lộ app Levals, không có nút về trang chủ Levals), đúng mã HTTP.
  * Không bao giờ khoá: tên miền chính (APP_URL), tên miền cổng khách (pt_host), tên miền API (VPN_API_HOST)
  * và tên miền admin đang dùng (settings.admin_host — ghi lại mỗi khi mở trang quản trị / lưu cài đặt proxy).
  */
@@ -27,7 +27,7 @@ class ServiceHostGuard
             $keep = array_filter([
                 strtolower((string)parse_url((string)env('APP_URL', ''), PHP_URL_HOST)),
                 strtolower(trim((string)setting('pt_host', ''))),
-                strtolower(trim((string)env('VPN_API_HOST', env('LOCKET_API_HOST', '')))),
+                strtolower(trim((string)env('VPN_API_HOST', ''))),
                 strtolower(trim((string)setting('admin_host', ''))),
             ]);
             foreach (['px_sub_url', 'px_panel_url'] as $k) foreach (explode(',', (string)setting($k, '')) as $u) {   // 1.9.10: nhiều tên miền sub, có mẫu [1-9] / [uuid]

@@ -108,15 +108,59 @@ function pt2faPending(): array {
     $a = ptAcc((int)$p['id']); if (!$a) { unset($_SESSION['pt_2fa']); fail('Phiên xác minh đã hết hạn — đăng nhập lại.', 410); }
     return [$p, $a];
 }
-/** Xác nhận "là chính chủ" trước khi tắt 2 bước / xoá passkey / tạo mã khôi phục mới */
+/** Xác nhận "là chính chủ" trước các thao tác nhạy cảm (tắt 2 bước / xoá passkey / tạo mã khôi phục / rút ví / chuyển tiền) — SEC-005 */
 function pt2faProof(array $a, array $in): void {
-    if (!empty($a['totp_on'])) {
+    $hasTotp = !empty($a['totp_on']);
+    $hasPk = (bool)ptPasskeys((int)$a['id']);
+
+    // 1. Cho phép xác minh bằng chữ ký Passkey (thử thách dùng 1 lần trong $_SESSION['pt_proof']) nếu tài khoản đã đăng ký Passkey
+    if ($hasPk && is_array($in['passkey'] ?? null)) {
+        $p = $_SESSION['pt_proof'] ?? null;
+        unset($_SESSION['pt_proof']);
+        if (is_array($p) && ($p['id'] ?? 0) === (int)$a['id'] && ($p['exp'] ?? 0) >= time() && !empty($p['c']) && ptPasskeyAssert($a, $in['passkey'], (string)$p['c'])) {
+            return;
+        }
+        fail('Passkey không hợp lệ hoặc đã hết thời gian chờ — thử lại.', 400);
+    }
+
+    // 2. Tài khoản bật TOTP: yêu cầu mã 6 số TOTP hoặc mã khôi phục (hoặc Passkey ở bước 1)
+    if ($hasTotp) {
         $code = (string)($in['code'] ?? '');
         if ($code !== '' && ($sec = ptTotpSecret($a)) && ($st = ptTotpMatch($sec, $code, (int)$a['totp_last']))) { db()->prepare('UPDATE pt_accounts SET totp_last = ? WHERE id = ?')->execute([$st, $a['id']]); return; }
         if ($code !== '' && ptRecoveryUse($a, $code)) return;
-        fail('Mã xác minh không đúng.', 400);
+        fail('Mã xác minh 2 bước không đúng.', 400);
     }
-    if ($a['pass_hash'] !== null && !ptPassCheck($a, (string)($in['password'] ?? ''))) fail('Mật khẩu không đúng.', 400);
+
+    // 3. Tài khoản chỉ bật Passkey (không bật TOTP): chấp nhận mã khôi phục hoặc mật khẩu (nếu có), tuyệt đối KHÔNG bỏ qua!
+    if ($hasPk) {
+        $code = (string)($in['code'] ?? '');
+        if ($code !== '' && ptRecoveryUse($a, $code)) return;
+        if ($a['pass_hash'] !== null && ($in['password'] ?? '') !== '' && ptPassCheck($a, (string)$in['password'])) return;
+        fail('Hãy xác minh bằng Passkey, mã khôi phục hoặc mật khẩu.', 400);
+    }
+
+    // 4. Tài khoản có mật khẩu: bắt buộc kiểm tra mật khẩu hiện tại
+    if ($a['pass_hash'] !== null) {
+        if (!ptPassCheck($a, (string)($in['password'] ?? ''))) fail('Mật khẩu không đúng.', 400);
+        return;
+    }
+
+    // 5. Tài khoản không mật khẩu (đăng nhập OAuth / Apple / Telegram / Magic Link) và chưa bật 2FA:
+    //    Bắt buộc nhập mã OTP email ('security') HOẶC phiên đăng nhập vừa xác thực trong vòng 15 phút gần nhất!
+    $code = trim((string)($in['code'] ?? ''));
+    if ($code !== '') {
+        ptOtpCheck((string)$a['email'], 'security', $code);
+        return;
+    }
+    if (!empty($a['_sid'])) {
+        $st = db()->prepare('SELECT created_at FROM pt_sessions WHERE id = ? AND account_id = ? AND revoked_at IS NULL');
+        $st->execute([(int)$a['_sid'], (int)$a['id']]);
+        $createdAt = (string)$st->fetchColumn();
+        if ($createdAt !== '' && strtotime($createdAt . ' UTC') >= time() - 900) {
+            return;
+        }
+    }
+    fail('Phiên đăng nhập đã quá 15 phút trên tài khoản không mật khẩu — vui lòng đăng nhập lại hoặc đặt mật khẩu / bật xác minh 2 bước trước khi thực hiện thao tác nhạy cảm.', 403);
 }
 
 /** Điều phối các thao tác 2 bước (gọi từ switch cổng khách) */
@@ -125,6 +169,13 @@ function pt2faAction(string $action): never {
     switch ($action) {
         case 'pt_2fa':
             out(pt2faOut(ptRequire()));
+        case 'pt_2fa_proof_opts':
+            $a = ptRequire(); requirePost(); ptRate('2fa:' . $a['id'], 20);
+            $ids = array_map(fn($k) => ByteBuffer::fromBase64Url($k['cred_id']), ptPasskeys((int)$a['id']));
+            if (!$ids) fail('Tài khoản chưa có passkey.');
+            $w = ptWebAuthn(); $args = $w->getGetArgs($ids, 120, true, true, true, true, true, 'preferred');
+            $_SESSION['pt_proof'] = ['id' => (int)$a['id'], 'c' => (string)json_decode(json_encode($w->getChallenge())), 'exp' => time() + 180];
+            out(['options' => $args]);
         case 'pt_totp_setup':
             $a = ptRequire(); requirePost(); ptRate('2fa:' . $a['id'], 10);
             if (!empty($a['totp_on'])) fail('Ứng dụng xác minh đã được bật.');

@@ -63,13 +63,26 @@ class RestController extends ApiController
             // Webhook của cổng thanh toán / Telegram không có cookie phiên nên không bị ảnh hưởng.
             if ($request->cookies->has((string)config('session.cookie')) && $request->headers->get('X-Sg-App') !== '1')
                 return $this->finish(self::err(403, 'bad_client', 'Yêu cầu không hợp lệ.'), $request);
+            // SEC-015: các phương thức ghi không phải POST (DELETE, PUT, PATCH) thường không đi qua requirePost() → cưỡng chế X-CSRF-Token & Origin ngay tại đây khi có phiên đăng nhập!
+            if ($method !== 'POST' && $who !== '') {
+                $sessCsrf = $request->hasSession() ? (string)($request->session()->get('csrf') ?? '') : '';
+                $hdrCsrf = (string)$request->headers->get('X-CSRF-Token', '');
+                if ($sessCsrf === '' || $hdrCsrf === '' || !hash_equals($sessCsrf, $hdrCsrf)) {
+                    return $this->finish(self::err(403, 'csrf_mismatch', 'Phiên đã hết hạn, vui lòng tải lại trang.'), $request);
+                }
+                $orig = (string)$request->headers->get('Origin', $request->headers->get('Referer', ''));
+                $host = strtolower((string)$request->getHost());
+                if ($orig !== '' && $host !== '' && strtolower((string)parse_url($orig, PHP_URL_HOST)) !== $host) {
+                    return $this->finish(self::err(403, 'cross_site', 'Yêu cầu khác nguồn bị chặn.'), $request);
+                }
+            }
             $ct = strtolower((string)$request->headers->get('Content-Type', ''));
             if ($ct !== '' && !str_contains($ct, 'application/json') && !str_contains($ct, 'multipart/form-data') && !str_contains($ct, 'application/octet-stream') && !str_contains($ct, 'application/x-www-form-urlencoded'))
                 return $this->finish(self::err(415, 'unsupported_media_type', 'Kiểu nội dung không hỗ trợ.'), $request);
         }
         $res = $this->run($request, $op, $params, true);
         // Khách chưa đăng nhập gọi thao tác cần đăng nhập / bị từ chối → tính một lần "dò"
-        if ($who === '' && in_array($res->getStatusCode(), [401, 403, 404, 405], true) && !in_array($op, ['me', 'pt_me'], true)) self::strike($ip, $who);
+        if ($who === '' && in_array($res->getStatusCode(), [401, 403, 404, 405], true) && !in_array($op, ['me', 'pt_bootstrap', 'admin_pt_whoami'], true)) self::strike($ip, $who);
         return $this->htmlIfNav($res, $request);
     }
 
@@ -150,7 +163,7 @@ class RestController extends ApiController
             $paths[$p][strtolower($m)] = $o;
         }
         ksort($paths);
-        $r = new JsonResponse(['openapi' => '3.1.0', 'info' => ['title' => 'Sweetgram API', 'version' => '1.0.0'],
+        $r = new JsonResponse(['openapi' => '3.1.0', 'info' => ['title' => 'Levals API', 'version' => '1.0.0'],
             'servers' => [['url' => '/api/v1']],
             'components' => [
                 'securitySchemes' => ['session' => ['type' => 'apiKey', 'in' => 'cookie', 'name' => config('session.cookie')], 'csrf' => ['type' => 'apiKey', 'in' => 'header', 'name' => 'X-CSRF-Token']],

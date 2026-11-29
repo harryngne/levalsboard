@@ -109,9 +109,9 @@ function ptUsersAdminRoute(string $action, string $me): void {
         if (in_array($st, ['pending', 'done', 'cancelled'], true)) { $w[] = 'c.status = ?'; $args[] = $st; }
         if ($q !== '') { $w[] = '(a.email LIKE ? OR f.email LIKE ?)'; array_push($args, "%$q%", "%$q%"); }
         $wh = $w ? 'WHERE ' . implode(' AND ', $w) : '';
-        $from = "FROM pt_comm_log c LEFT JOIN pt_accounts a ON a.id = c.account_id LEFT JOIN pt_accounts f ON f.id = c.from_id LEFT JOIN pt_orders o ON o.id = c.order_id $wh";
+        $from = "FROM pt_comm_log c LEFT JOIN pt_accounts a ON a.id = c.account_id LEFT JOIN pt_accounts f ON f.id = c.from_id LEFT JOIN pt_orders o ON (o.id = c.order_id AND COALESCE(c.order_kind, 'plan') = 'plan') LEFT JOIN pt_shop_orders so ON (so.id = c.order_id AND c.order_kind = 'shop') $wh";
         $t = db()->prepare("SELECT COUNT(*), COALESCE(SUM(c.amount), 0) $from"); $t->execute($args); [$total, $sum] = $t->fetch(PDO::FETCH_NUM);
-        $s = db()->prepare("SELECT c.*, a.email, a.comm_check, f.email AS from_email, o.trade_no, o.paid AS order_paid $from ORDER BY c.id DESC LIMIT $per OFFSET " . (($page - 1) * $per)); $s->execute($args);
+        $s = db()->prepare("SELECT c.*, a.email, a.comm_check, f.email AS from_email, COALESCE(o.trade_no, so.trade_no) AS trade_no, COALESCE(o.paid, so.total) AS order_paid $from ORDER BY c.id DESC LIMIT $per OFFSET " . (($page - 1) * $per)); $s->execute($args);
         out(['total' => (int)$total, 'sum' => (int)$sum, 'per' => $per, 'manual' => ptCfg('pt_comm_manual') === '1', 'items' => array_map('ptCommOut', $s->fetchAll())]);
 
     case 'admin_pt_comms_review':
@@ -272,7 +272,7 @@ function pxBlockRules(): array {
 /** Danh sách thiết bị cho khách / admin: IP đang online (+ app/hệ điều hành đoán từ lần tải link cùng IP), các app đã tải link 30 ngày, IP đã chặn */
 function pxDevicesOut(array $u): array {
     $since = gmdate('Y-m-d H:i:s', time() - 3 * pxIntervals()['push_interval'] - 60);
-    $s = db()->prepare('SELECT a.ips, a.at, n.name FROM px_alive a LEFT JOIN px_nodes n ON n.id = a.node_id WHERE a.user_id = ? AND a.at > ?'); $s->execute([(int)$u['id'], $since]);
+    $s = db()->prepare('SELECT a.ips, a.at, n.name, n.country AS node_cc FROM px_alive a LEFT JOIN px_nodes n ON n.id = a.node_id WHERE a.user_id = ? AND a.at > ?'); $s->execute([(int)$u['id'], $since]);
     $blocked = array_column(pxIpBlocks((int)$u['id']), 'ip');
     $logs = db()->prepare('SELECT ip, ua, app, os, hits, first_at, last_at FROM px_sub_log WHERE user_id = ? AND last_at > ? ORDER BY last_at DESC LIMIT 50');
     $logs->execute([(int)$u['id'], gmdate('Y-m-d H:i:s', time() - 30 * 86400)]); $logs = $logs->fetchAll();
@@ -283,7 +283,7 @@ function pxDevicesOut(array $u): array {
         if (preg_match('/^(\d+\.\d+\.\d+\.\d+):\d+$/', $ip, $m) || preg_match('/^\[([0-9a-f:]+)\]:\d+$/i', $ip, $m)) $ip = $m[1];
         if (in_array($ip, $blocked, true) || isset($ips[$ip])) continue;
         $l = $byIp[$ip] ?? null;
-        $ips[$ip] = ['ip' => $ip, 'node' => (string)($r['name'] ?? ''), 'at' => iso($r['at']), 'app' => $l['app'] ?? null, 'os' => $l['os'] ?? null];
+        $ips[$ip] = ['ip' => $ip, 'node' => (string)($r['name'] ?? ''), 'node_country' => preg_match('/^[A-Z]{2}$/', strtoupper((string)($r['node_cc'] ?? ''))) ? strtoupper((string)$r['node_cc']) : '', 'country' => pxGeo($ip), 'at' => iso($r['at']), 'app' => $l['app'] ?? null, 'os' => $l['os'] ?? null];
     }
     // 2.1.0: thiết bị không có lần tải link cùng IP (vd đang dùng 4G, còn app cập nhật link qua chính VPN / wifi khác)
     // → đoán bằng lần tải link gần nhất của app chưa khớp thiết bị nào (đánh dấu guess để giao diện ghi "có thể là")
@@ -299,7 +299,7 @@ function pxDevicesOut(array $u): array {
     foreach ($ips as &$d) if (!$d['app'] && $pool) { $l = array_shift($pool); $d['app'] = $l['app']; $d['os'] = $l['os']; $d['guess'] = true; }
     unset($d);
     return ['online' => count($ips), 'devices' => array_values($ips),
-        'apps' => array_map(fn($l) => ['ip' => $l['ip'], 'app' => $l['app'], 'os' => $l['os'], 'ua' => $l['ua'], 'hits' => (int)$l['hits'], 'first_at' => iso($l['first_at']), 'last_at' => iso($l['last_at']), 'blocked' => in_array($l['ip'], $blocked, true)], $logs),
+        'apps' => array_map(fn($l) => ['ip' => $l['ip'], 'country' => pxGeoCached((string)$l['ip']), 'app' => $l['app'], 'os' => $l['os'], 'ua' => $l['ua'], 'hits' => (int)$l['hits'], 'first_at' => iso($l['first_at']), 'last_at' => iso($l['last_at']), 'blocked' => in_array($l['ip'], $blocked, true)], $logs),
         'blocked' => array_map(fn($b) => ['id' => (int)$b['id'], 'ip' => $b['ip'], 'label' => $b['label'], 'by' => $b['by_who'], 'created_at' => iso($b['created_at']), 'expires_at' => iso($b['expires_at'])], pxIpBlocks((int)$u['id']))];
 }
 /** Chặn 1 IP cho user (khách tự chặn: tối đa 20 IP, 5 lần / ngày; tự hết hạn sau 30 ngày) */
@@ -322,7 +322,7 @@ function ptCommOut(array $c): array {
         'available_at' => iso($c['available_at']), 'reviewed_by' => $c['reviewed_by'] ?? null, 'reviewed_at' => iso($c['reviewed_at'] ?? null), 'note' => $c['note'] ?? null, 'created_at' => iso($c['created_at'])];
 }
 function ptCommsOf(int $accId): array {
-    $s = db()->prepare('SELECT c.*, f.email AS from_email, o.trade_no FROM pt_comm_log c LEFT JOIN pt_accounts f ON f.id = c.from_id LEFT JOIN pt_orders o ON o.id = c.order_id WHERE c.account_id = ? ORDER BY c.id DESC LIMIT 50');
+    $s = db()->prepare("SELECT c.*, f.email AS from_email, COALESCE(o.trade_no, so.trade_no) AS trade_no FROM pt_comm_log c LEFT JOIN pt_accounts f ON f.id = c.from_id LEFT JOIN pt_orders o ON (o.id = c.order_id AND COALESCE(c.order_kind, 'plan') = 'plan') LEFT JOIN pt_shop_orders so ON (so.id = c.order_id AND c.order_kind = 'shop') WHERE c.account_id = ? ORDER BY c.id DESC LIMIT 50");
     $s->execute([$accId]); return array_map('ptCommOut', $s->fetchAll());
 }
 
@@ -348,9 +348,9 @@ function ptFamilyRoute(string $action): void {
         ptRate('famtx:' . $me['id'], 20);
         $pdo = db(); $pdo->beginTransaction();
         try {
-            // khoá dòng + kiểm tra đủ số dư trong cùng giao dịch (ptLedger tự cộng / trừ số dư và ghi sổ)
-            $u = $pdo->prepare('UPDATE pt_accounts SET updated_at = ? WHERE id = ? AND balance >= ?'); $u->execute([lnow(), $me['id'], $amount]);
+            $u = $pdo->prepare('UPDATE pt_accounts SET balance = balance - ?, updated_at = ? WHERE id = ? AND balance >= ?'); $u->execute([$amount, lnow(), $me['id'], $amount]);
             if ($u->rowCount() !== 1) { $pdo->rollBack(); fail('Số dư không đủ.'); }
+            $pdo->prepare('UPDATE pt_accounts SET balance = balance + ? WHERE id = ?')->execute([$amount, $me['id']]);
             ptLedger((int)$me['id'], -$amount, 'transfer', 'Chuyển cho tài khoản con ' . $child['email']);
             ptLedger((int)$child['id'], $amount, 'transfer', 'Nhận từ tài khoản chính ' . $me['email']);
             $pdo->commit();

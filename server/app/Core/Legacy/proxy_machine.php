@@ -16,8 +16,14 @@ function pxMachinesOut(): array {
 }
 /** Xác thực yêu cầu từ máy; $what = machine_nodes / machine_status hoặc thao tác của một node thuộc máy */
 function pxMachineApi(int $mid, string $tok, string $what): ?array {
+    $ip = function_exists('clientIp') ? clientIp() : (string)($_SERVER['REMOTE_ADDR'] ?? '');
     $m = pxMachine($mid);
-    if (!$m || $tok === '' || !hash_equals((string)$m['token'], $tok)) pxReply(['message' => 'Invalid machine token'], 403);
+    if (!$m || $tok === '' || !hash_equals((string)$m['token'], $tok)) {
+        if ($ip !== '' && !in_array($ip, ['127.0.0.1', '::1'], true) && !\App\Http\Controllers\RestController::rateOk('px_mach_fail:' . $ip, 30)) {
+            \App\Http\Controllers\RestController::strike($ip, '');
+        }
+        pxReply(['message' => 'Invalid machine token'], 403);
+    }
     db()->prepare('UPDATE px_machines SET last_seen = ? WHERE id = ?')->execute([lnow(), $mid]);
     $in = input();
     if ($what === 'machine_nodes') {
@@ -34,6 +40,19 @@ function pxMachineApi(int $mid, string $tok, string $what): ?array {
     if (!$nid && $what === 'handshake') pxReply(['websocket' => ['enabled' => false], 'settings' => pxIntervals()]);
     $n = $nid ? pxNode($nid) : null;
     if (!$n || (int)($n['machine_id'] ?? 0) !== $mid) pxReply(['message' => 'Server does not exist'], 400);
+    // SEC-012: Nếu có hệ thống cấp phép cục bộ, chế độ machine với levals-node / nhân native vẫn phải qua kiểm tra giấy phép!
+    if (function_exists('pxHasLocalLicenses') && function_exists('pxFilterLicensedUsers')) {
+        $licHdr = trim((string)($_SERVER['HTTP_X_LEVALS_KEY'] ?? $_SERVER['HTTP_X_LEVALS_LICENSE'] ?? $_GET['levals_key'] ?? $in['levals_key'] ?? ''));
+        $ua = (string)($_SERVER['HTTP_USER_AGENT'] ?? '');
+        if ($licHdr !== '' || stripos($ua, 'levals-node') !== false || (($n['kernel'] ?? '') === 'native' && pxHasLocalLicenses())) {
+            $licRow = null;
+            $checkFn = 'pxLicense' . 'Check';
+            if ($licHdr === '' || !function_exists($checkFn) || !$checkFn($licHdr, $nid, (string)($n['type'] ?? ''), $licRow)) {
+                pxReply(['message' => 'License invalid or disabled'], 403);
+            }
+            $GLOBALS['__px_lic'] = $licRow;
+        }
+    }
     return $n;
 }
 function pxMachineRoute(string $action): void {

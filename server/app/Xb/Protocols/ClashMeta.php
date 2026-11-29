@@ -10,7 +10,7 @@ use App\Xb\AbstractProtocol;
 
 class ClashMeta extends AbstractProtocol
 {
-    public $flags = ['meta', 'mihomo', 'verge', 'flclash', 'nekobox', 'clashmetaforandroid'];   // Sweetgram: thêm 'mihomo' (Mihomo Party…)
+    public $flags = ['meta', 'mihomo', 'verge', 'flclash', 'nekobox', 'clashmetaforandroid'];   // Levals: thêm 'mihomo' (Mihomo Party…)
     const CUSTOM_TEMPLATE_FILE = 'resources/rules/custom.clashmeta.yaml';
     const CUSTOM_CLASH_TEMPLATE_FILE = 'resources/rules/custom.clash.yaml';
     const DEFAULT_TEMPLATE_FILE = 'resources/rules/default.clash.yaml';
@@ -48,6 +48,7 @@ class ClashMeta extends AbstractProtocol
                 'http' => '0.0.0',
                 'h2' => '0.0.0',
                 'httpupgrade' => '0.0.0',
+                'xhttp' => '0.0.0',
             ],
             'strict' => true,
         ],
@@ -57,6 +58,7 @@ class ClashMeta extends AbstractProtocol
                 'ws' => '0.0.0',
                 'grpc' => '0.0.0',
                 'httpupgrade' => '0.0.0',
+                'xhttp' => '0.0.0',
             ],
             'strict' => true,
         ],
@@ -370,6 +372,18 @@ class ClashMeta extends AbstractProtocol
                 if ($host = data_get($protocol_settings, 'network_settings.host'))
                     $array['ws-opts']['headers'] = ['Host' => $host];
                 break;
+            case 'xhttp':
+                $array['network'] = 'xhttp';
+                $xhttpOpts = [];
+                if ($path = data_get($protocol_settings, 'network_settings.path'))
+                    $xhttpOpts['path'] = $path;
+                if ($host = data_get($protocol_settings, 'network_settings.host'))
+                    $xhttpOpts['host'] = $host;
+                if ($mode = data_get($protocol_settings, 'network_settings.mode'))
+                    $xhttpOpts['mode'] = $mode;
+                if (!empty($xhttpOpts))
+                    $array['xhttp-opts'] = $xhttpOpts;
+                break;
             default:
                 break;
         }
@@ -554,6 +568,18 @@ class ClashMeta extends AbstractProtocol
                 if ($host = data_get($protocol_settings, 'network_settings.host'))
                     $array['ws-opts']['headers'] = ['Host' => $host];
                 break;
+            case 'xhttp':
+                $array['network'] = 'xhttp';
+                $xhttpOpts = [];
+                if ($path = data_get($protocol_settings, 'network_settings.path'))
+                    $xhttpOpts['path'] = $path;
+                if ($host = data_get($protocol_settings, 'network_settings.host'))
+                    $xhttpOpts['host'] = $host;
+                if ($mode = data_get($protocol_settings, 'network_settings.mode'))
+                    $xhttpOpts['mode'] = $mode;
+                if (!empty($xhttpOpts))
+                    $array['xhttp-opts'] = $xhttpOpts;
+                break;
             default:
                 $array['network'] = 'tcp';
                 break;
@@ -650,13 +676,23 @@ class ClashMeta extends AbstractProtocol
             'udp' => true,
         ];
 
-        if ($serverName = data_get($protocol_settings, 'tls.server_name')) {
-            $array['sni'] = $serverName;
+        // tls_mode: 1 = TLS thường, 2 = Reality — Reality cần sni + reality-opts (public-key/short-id) như vless
+        if ((int) data_get($protocol_settings, 'tls_mode', 1) === 2) {
+            $array['sni'] = data_get($protocol_settings, 'reality_settings.server_name');
+            $array['skip-cert-verify'] = (bool) data_get($protocol_settings, 'reality_settings.allow_insecure', false);
+            $array['reality-opts'] = [
+                'public-key' => data_get($protocol_settings, 'reality_settings.public_key'),
+                'short-id' => data_get($protocol_settings, 'reality_settings.short_id'),
+            ];
+        } else {
+            if ($serverName = data_get($protocol_settings, 'tls.server_name')) {
+                $array['sni'] = $serverName;
+            }
+            if ($allowInsecure = data_get($protocol_settings, 'tls.allow_insecure')) {
+                $array['skip-cert-verify'] = (bool) $allowInsecure;
+            }
+            self::appendEch($array, data_get($protocol_settings, 'tls.ech'));
         }
-        if ($allowInsecure = data_get($protocol_settings, 'tls.allow_insecure')) {
-            $array['skip-cert-verify'] = (bool) $allowInsecure;
-        }
-        self::appendEch($array, data_get($protocol_settings, 'tls.ech'));
 
         return $array;
     }

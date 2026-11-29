@@ -71,6 +71,7 @@ function ptMailDeliver(string $to, string $subject, string $text, string $html):
                 ['Content-Type: application/json', 'Authorization: Bearer ' . $key], 20), 'Resend'); return;
         case 'postal':
             $h = preg_replace('#^https?://#', '', rtrim($dom, '/'));
+            if (!preg_match('/^[a-z0-9.-]+\.[a-z]{2,}(:\d+)?$/i', $h)) throw new RuntimeException('Máy chủ Postal không hợp lệ.');
             $chk(ptHttp('https://' . $h . '/api/v1/send/message', 'POST', $json(['to' => [$to], 'from' => $fromHdr, 'subject' => $subject, 'plain_body' => $text, 'html_body' => $html]),
                 ['Content-Type: application/json', 'X-Server-API-Key: ' . $key], 20), 'Postal', fn($j) => ($j['status'] ?? '') === 'success'); return;
         case 'brevo':
@@ -100,10 +101,14 @@ function ptMailDeliver(string $to, string $subject, string $text, string $html):
 }
 
 function ptMailSmtp(string $to, string $subject, string $text, string $html): void {
-    if (ptCfg('pt_smtp_host') === '') throw new RuntimeException('Chưa cấu hình SMTP.');
+    $smtpHost = ptCfg('pt_smtp_host');
+    if ($smtpHost === '') throw new RuntimeException('Chưa cấu hình SMTP.');
+    if (!app()->runningUnitTests() && !getenv('PT_HTTP_FAKE')) {
+        vpnAssertSafeSmtpHost($smtpHost);
+    }
     $enc = ptCfg('pt_smtp_enc'); $user = ptCfg('pt_smtp_user'); $pass = ptCfg('pt_smtp_pass');
     $auth = $user !== '' ? rawurlencode($user) . ':' . rawurlencode($pass) . '@' : '';
-    $dsn = ($enc === 'ssl' ? 'smtps' : 'smtp') . '://' . $auth . ptCfg('pt_smtp_host') . ':' . max(1, (int)ptCfg('pt_smtp_port')) . ($enc === 'none' ? '?auto_tls=false' : '');
+    $dsn = ($enc === 'ssl' ? 'smtps' : 'smtp') . '://' . $auth . $smtpHost . ':' . max(1, (int)ptCfg('pt_smtp_port')) . ($enc === 'none' ? '?auto_tls=false' : '');
     $tr = \Symfony\Component\Mailer\Transport::fromDsn($dsn);
     // 1.9.1: máy chủ SMTP không trả lời (cổng bị chặn…) thì bỏ sau 15 giây
     if ($tr instanceof \Symfony\Component\Mailer\Transport\Smtp\SmtpTransport && ($st = $tr->getStream()) instanceof \Symfony\Component\Mailer\Transport\Smtp\Stream\SocketStream) $st->setTimeout(15);

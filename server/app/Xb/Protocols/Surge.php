@@ -21,13 +21,13 @@ class Surge extends AbstractProtocol
         Server::TYPE_ANYTLS,
         Server::TYPE_SOCKS,
         Server::TYPE_HTTP,
-        Server::TYPE_TUIC,   // Sweetgram 11.36: Surge hỗ trợ tuic (v4) / tuic-v5
+        Server::TYPE_TUIC,   // Levals 11.36: Surge hỗ trợ tuic (v4) / tuic-v5
     ];
     protected $protocolRequirements = [
         'surge.hysteria.protocol_settings.version' => [2 => '2398'],
     ];
 
-    /* Sweetgram 11.36: VLESS chỉ có từ Surge iOS 6.0 / Mac 6.12 → admin bật/tắt (px_surge_vless, mặc định bật) */
+    /* Levals 11.36: VLESS chỉ có từ Surge iOS 6.0 / Mac 6.12 → admin bật/tắt (px_surge_vless, mặc định bật) */
     public function __construct($user, $servers, $clientName = null, $clientVersion = null, $userAgent = null)
     {
         if ((string)(function_exists('setting') ? setting('px_surge_vless', '1') : '1') === '1') $this->allowedProtocols[] = Server::TYPE_VLESS;
@@ -46,7 +46,7 @@ class Surge extends AbstractProtocol
         $user = $this->user;
         $appName = admin_setting('app_name', 'XBoard');
 
-        // Sweetgram 11.36: Surge đã có [Panel] hiện hạn dùng / lưu lượng → bỏ node thông tin giả khỏi danh sách
+        // Levals 11.36: Surge đã có [Panel] hiện hạn dùng / lưu lượng → bỏ node thông tin giả khỏi danh sách
         // (chọn nhầm node giả là mất mạng); chỉ giữ khi không có node thật nào Surge dùng được
         $real = array_values(array_filter($this->servers, fn($s) => empty($s['__info'])));
         $servers = $real ?: $this->servers;
@@ -95,7 +95,7 @@ class Surge extends AbstractProtocol
         $config = Helper::surgeGroupFilters($config, $names, $ccOf);   // Levals 2.1.3: $proxy_group(@US) / $proxy_group(biểu thức)
         $config = str_replace('$proxy_group', $proxyGroup, $config);
 
-        // Sweetgram: bảng thông tin tiếng Việt; 0 GB tổng = không giới hạn; ngày giờ Việt Nam
+        // Levals: bảng thông tin tiếng Việt; 0 GB tổng = không giới hạn; ngày giờ Việt Nam
         $gb = fn($b) => rtrim(rtrim(number_format($b / 1073741824, 2, '.', ''), '0'), '.');
         $used = (int)$user['u'] + (int)$user['d']; $total = (int)$user['transfer_enable'];
         $left = $total > 0 ? $gb(max(0, $total - $used)) . ' GB' : 'Không giới hạn';
@@ -109,7 +109,7 @@ class Surge extends AbstractProtocol
             ->header('content-disposition', "attachment;filename*=UTF-8''" . rawurlencode($appName) . ".conf");
     }
 
-    /** Sweetgram 11.36 · TUIC — Surge: "tuic-v5, host, port, uuid=, password=, alpn=h3" · v4: "tuic, host, port, token=" */
+    /** Levals 11.36 · TUIC — Surge: "tuic-v5, host, port, uuid=, password=, alpn=h3" · v4: "tuic, host, port, token=" */
     public static function buildTuic($password, $server)
     {
         $ps = data_get($server, 'protocol_settings', []);
@@ -127,7 +127,7 @@ class Surge extends AbstractProtocol
         return implode(',', $config) . "\r\n";
     }
 
-    /** Sweetgram 11.36 · VLESS (Surge iOS 6.0+ / Mac 6.12+): username=uuid, flow, REALITY (reality-public-key / reality-short-id), TLS, WebSocket.
+    /** Levals 11.36 · VLESS (Surge iOS 6.0+ / Mac 6.12+): username=uuid, flow, REALITY (reality-public-key / reality-short-id), TLS, WebSocket.
         Surge không có gRPC / XHTTP / HTTPUpgrade → bỏ qua node đó. */
     public static function buildVless($password, $server)
     {
@@ -210,7 +210,7 @@ class Surge extends AbstractProtocol
     public static function buildVmess($uuid, $server)
     {
         $protocol_settings = $server['protocol_settings'];
-        if (!in_array((string)(data_get($protocol_settings, 'network') ?: 'tcp'), ['tcp', 'ws'], true)) return '';   // Sweetgram: Surge chỉ có TCP / WebSocket
+        if (!in_array((string)(data_get($protocol_settings, 'network') ?: 'tcp'), ['tcp', 'ws'], true)) return '';   // Levals: Surge chỉ có TCP / WebSocket
         $config = [
             "{$server['name']} = vmess",
             "{$server['host']}",
@@ -262,7 +262,7 @@ class Surge extends AbstractProtocol
         if (data_get($protocol_settings, 'tls_settings.allow_insecure', false)) {
             $config[] = 'skip-cert-verify=true';
         }
-        // Sweetgram 11.36: Trojan qua WebSocket (Surge: ws=true, ws-path, ws-headers); gRPC Surge không có → bỏ node
+        // Levals 11.36: Trojan qua WebSocket (Surge: ws=true, ws-path, ws-headers); gRPC Surge không có → bỏ node
         $net = (string)(data_get($protocol_settings, 'network') ?: 'tcp');
         if ($net === 'ws') {
             $config[] = 'ws=true';

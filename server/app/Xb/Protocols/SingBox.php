@@ -788,10 +788,21 @@ class SingBox extends AbstractProtocol
             ]
         ];
 
-        if ($serverName = data_get($protocol_settings, 'tls.server_name')) {
-            $array['tls']['server_name'] = $serverName;
+        // tls_mode: 2 = Reality — thêm khối reality + server_name như vless; còn lại là TLS thường
+        if ((int) data_get($protocol_settings, 'tls_mode', 1) === 2) {
+            $array['tls']['insecure'] = (bool) data_get($protocol_settings, 'reality_settings.allow_insecure', false);
+            $array['tls']['server_name'] = data_get($protocol_settings, 'reality_settings.server_name');
+            $array['tls']['reality'] = [
+                'enabled' => true,
+                'public_key' => data_get($protocol_settings, 'reality_settings.public_key'),
+                'short_id' => data_get($protocol_settings, 'reality_settings.short_id'),
+            ];
+        } else {
+            if ($serverName = data_get($protocol_settings, 'tls.server_name')) {
+                $array['tls']['server_name'] = $serverName;
+            }
+            $this->appendEch($array['tls'], data_get($protocol_settings, 'tls.ech'));
         }
-        $this->appendEch($array['tls'], data_get($protocol_settings, 'tls.ech'));
 
         return $array;
     }

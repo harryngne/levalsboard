@@ -1,5 +1,5 @@
 <?php
-/* Lõi chung trích tự động từ Sweetgram (extract.php) — các hàm VPN cần. */
+/* Lõi chung trích tự động từ Levals (extract.php) — các hàm VPN cần. */
 declare(strict_types=1);
 
 /* ---- từ kernel.php ---- */
@@ -51,7 +51,7 @@ function lstr(string $key, int $max): string {
     return mb_substr($v, 0, $max);
 }
 function int_in(string $key): int { return (int)(input()[$key] ?? 0); }
-/** Người đang thao tác trong trang quản trị (user Sweetgram, hoặc "khách:email" với admin cổng khách) */
+/** Người đang thao tác trong trang quản trị (user Levals, hoặc "khách:email" với admin cổng khách) */
 function adminActor(): string { return (string)(me() ?: ($GLOBALS['ADMIN_ACTOR'] ?? '')); }
 function requirePost(): void {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') fail('Sai phương thức.', 405);
@@ -59,7 +59,8 @@ function requirePost(): void {
     if (empty($_SESSION['csrf']) || !hash_equals($_SESSION['csrf'], $token)) fail('Phiên làm việc đã hết hạn, hãy tải lại trang.', 403);
     checkOrigin();
 }
-function isMysql(): bool { global $CFG; return $CFG['db_driver'] === 'mysql'; }
+/** MySQL-family: MySQL và MariaDB dùng chung giao thức, DSN (mysql:) và phương ngữ SQL (ON DUPLICATE KEY, INSERT IGNORE) */
+function isMysql(): bool { global $CFG; return in_array($CFG['db_driver'], ['mysql', 'mariadb'], true); }
 /** Danh sách mọi khoá cấu hình nhạy cảm trong bảng `settings` bắt buộc mã hoá tĩnh (Encryption at Rest) bằng APP_KEY */
 function vpnSecretSettingKeys(): array {
     static $map = null;
@@ -166,7 +167,7 @@ function adminLog(string $action, string $detail = ''): void {
     try { db()->prepare('INSERT INTO admin_log (user, actor, action, detail, ip, at) VALUES (?,?,?,?,?,?)')->execute([mb_substr(adminActor(), 0, 16), adminActor(), $action, mb_substr($detail, 0, 300) ?: null, clientIp(), lnow()]); } catch (Throwable $e) {}
 }
 function adminPathDefault(): string {
-    $d = strtolower(trim((string)env('VPN_ADMIN_PATH', env('LOCKET_ADMIN_PATH', 'admin')), '/ '));
+    $d = strtolower(trim((string)env('VPN_ADMIN_PATH', 'admin'), '/ '));
     return preg_match('/^[a-z0-9][a-z0-9-]{2,39}$/', $d) ? $d : 'admin';
 }
 function adminPath(): string {
@@ -259,4 +260,183 @@ function uiLang($r = null): string {
         if ($l === 'vi' || $l === 'en' || $l === 'zh') return $l;
     }
     return 'en';
+}
+
+/** Kiểm tra một địa chỉ IPv4 / IPv6 có phải IP công cộng hợp lệ (chặn loopback, RFC1918, link-local 169.254.169.254, CGNAT 100.64.0.0/10, ULA/IPv4-mapped) — chống SSRF */
+function vpnIsSafePublicIp(string $ip): bool {
+    $ip = trim($ip, '[] ');
+    if ($ip === '' || filter_var($ip, FILTER_VALIDATE_IP) === false) return false;
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) return false;
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+        $long = ip2long($ip);
+        if ($long === false) return false;
+        if (($long & 0xFFC00000) === 0x64400000) return false; // 100.64.0.0/10
+        if (($long & 0xFFFE0000) === 0xC6120000) return false; // 198.18.0.0/15
+        return true;
+    }
+    $bin = @inet_pton($ip);
+    if ($bin === false || strlen($bin) !== 16) return false;
+    if (substr($bin, 0, 12) === str_repeat("\x00", 10) . "\xff\xff" || substr($bin, 0, 12) === "\x00\x64\xff\x9b" . str_repeat("\x00", 8)) {
+        $v4 = inet_ntop(substr($bin, 12, 4));
+        return is_string($v4) && vpnIsSafePublicIp($v4);
+    }
+    $b0 = ord($bin[0]); $b1 = ord($bin[1]);
+    if ($b0 === 0x00 || $b0 === 0xff) return false;
+    if (($b0 & 0xfe) === 0xfc) return false; // fc00::/7
+    if ($b0 === 0xfe && ($b1 & 0xc0) === 0x80) return false; // fe80::/10
+    if ($b0 === 0x20 && $b1 === 0x01 && ord($bin[2]) === 0x0d && ord($bin[3]) === 0xb8) return false; // 2001:db8::/32
+    return true;
+}
+
+/** Kiểm tra URL đích ra ngoài bắt buộc HTTPS công cộng và trả về mảng [host, port, ip] đã ghim chống DNS Rebinding */
+function vpnAssertSafeExternalUrl(string $url): array {
+    $u = @parse_url(trim($url));
+    if (!is_array($u) || strtolower((string)($u['scheme'] ?? '')) !== 'https') {
+        throw new \RuntimeException('URL gọi ra ngoài bắt buộc dùng giao thức HTTPS.');
+    }
+    if (isset($u['user']) || isset($u['pass'])) {
+        throw new \RuntimeException('URL gọi ra ngoài không được nhúng thông tin đăng nhập.');
+    }
+    $host = strtolower(trim((string)($u['host'] ?? ''), '[] '));
+    if ($host === '' || in_array($host, ['localhost', 'localhost.localdomain', 'ip6-localhost'], true) || str_ends_with($host, '.internal') || str_ends_with($host, '.local')) {
+        throw new \RuntimeException('Máy chủ đích không hợp lệ hoặc thuộc mạng nội bộ.');
+    }
+    $port = isset($u['port']) ? (int)$u['port'] : 443;
+    if ($port < 1 || $port > 65535) {
+        throw new \RuntimeException('Cổng kết nối không hợp lệ.');
+    }
+    if (filter_var($host, FILTER_VALIDATE_IP)) {
+        if (!vpnIsSafePublicIp($host)) {
+            throw new \RuntimeException('Bị chặn kết nối tới địa chỉ IP nội bộ / đặc biệt.');
+        }
+        return [$host, $port, $host];
+    }
+    $ips = [];
+    foreach ((@dns_get_record($host, DNS_A | DNS_AAAA) ?: []) as $r) {
+        if (!empty($r['ip'])) $ips[] = (string)$r['ip'];
+        if (!empty($r['ipv6'])) $ips[] = (string)$r['ipv6'];
+    }
+    if (!$ips) {
+        $v4s = @gethostbynamel($host);
+        if (is_array($v4s)) foreach ($v4s as $ip) $ips[] = (string)$ip;
+    }
+    $ips = array_values(array_unique($ips));
+    if (!$ips) {
+        throw new \RuntimeException('Không phân giải được tên miền đích: ' . $host);
+    }
+    foreach ($ips as $ip) {
+        if (!vpnIsSafePublicIp($ip)) {
+            throw new \RuntimeException('Tên miền ' . $host . ' trỏ về địa chỉ IP nội bộ bị cấm.');
+        }
+    }
+    return [$host, $port, $ips[0]];
+}
+
+/** Kiểm tra host SMTP không trỏ vào loopback / metadata / mạng nội bộ */
+function vpnAssertSafeSmtpHost(string $host): void {
+    $clean = strtolower(trim($host, '[] '));
+    if ($clean === '' || preg_match('/[\s\/\\\\@#?]/', $clean)) {
+        throw new \RuntimeException('Máy chủ SMTP không hợp lệ.');
+    }
+    if (in_array($clean, ['localhost', 'localhost.localdomain', 'ip6-localhost'], true) || str_ends_with($clean, '.internal') || str_ends_with($clean, '.local')) {
+        throw new \RuntimeException('Máy chủ SMTP nội bộ không được phép.');
+    }
+    if (filter_var($clean, FILTER_VALIDATE_IP)) {
+        if (!vpnIsSafePublicIp($clean)) {
+            throw new \RuntimeException('Địa chỉ IP máy chủ SMTP nội bộ không được phép.');
+        }
+        return;
+    }
+    $ips = [];
+    foreach ((@dns_get_record($clean, DNS_A | DNS_AAAA) ?: []) as $r) {
+        if (!empty($r['ip'])) $ips[] = (string)$r['ip'];
+        if (!empty($r['ipv6'])) $ips[] = (string)$r['ipv6'];
+    }
+    if (!$ips) {
+        $v4s = @gethostbynamel($clean);
+        if (is_array($v4s)) foreach ($v4s as $ip) $ips[] = (string)$ip;
+    }
+    foreach ($ips as $ip) {
+        if (!vpnIsSafePublicIp($ip)) {
+            throw new \RuntimeException('Tên miền SMTP trỏ về địa chỉ IP nội bộ không được phép.');
+        }
+    }
+}
+
+/** Lấy origin/host an toàn chống Host Header Injection (chỉ chấp nhận host đã cấu hình hoặc APP_URL) */
+function vpnSafeOrigin(string $configuredHost = ''): string {
+    $cfg = strtolower(preg_replace('#^https?://|/.*$#', '', trim($configuredHost)));
+    if ($cfg !== '' && preg_match('/^[a-z0-9.-]+(:\d+)?$/', $cfg)) {
+        return 'https://' . $cfg;
+    }
+    $appUrl = rtrim(trim((string)env('APP_URL', '')), '/');
+    $pu = $appUrl !== '' ? @parse_url($appUrl) : null;
+    $appHost = is_array($pu) && !empty($pu['host']) ? strtolower($pu['host']) . (isset($pu['port']) ? ':' . (int)$pu['port'] : '') : '';
+    $appScheme = is_array($pu) && !empty($pu['scheme']) ? strtolower($pu['scheme']) : 'https';
+    $isPlaceholderApp = ($appHost === '' || in_array(explode(':', $appHost)[0], ['localhost', '127.0.0.1', 'example.com'], true));
+
+    $allowed = [];
+    if (!$isPlaceholderApp) $allowed[] = $appHost;
+    try {
+        foreach (['pt_host', 'px_panel_url'] as $sk) {
+            $sh = strtolower(preg_replace('#^https?://|/.*$#', '', trim((string)setting($sk, ''))));
+            if ($sh !== '' && preg_match('/^[a-z0-9.-]+(:\d+)?$/', $sh)) $allowed[] = $sh;
+        }
+        foreach (preg_split('/[\s,]+/', strtolower((string)setting('px_sub_url', '') . ',' . (string)setting('pt_landing_hosts', ''))) as $lh) {
+            $lh = trim(preg_replace('#^https?://|/.*$#', '', $lh));
+            if ($lh !== '' && !str_contains($lh, '[') && preg_match('/^[a-z0-9.-]+(:\d+)?$/', $lh)) $allowed[] = $lh;
+        }
+    } catch (\Throwable $e) {}
+    $allowed = array_values(array_unique($allowed));
+
+    $reqHost = strtolower(trim((string)($_SERVER['HTTP_HOST'] ?? '')));
+    if ($reqHost !== '' && preg_match('/^[a-z0-9.-]+(:\d+)?$/', $reqHost)) {
+        if (in_array($reqHost, $allowed, true)) {
+            $scheme = (($_SERVER['HTTPS'] ?? '') === 'on' || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https') ? 'https' : 'http';
+            return $scheme . '://' . $reqHost;
+        }
+        if (!$allowed && ($isPlaceholderApp || app()->runningUnitTests())) {
+            $scheme = (($_SERVER['HTTPS'] ?? '') === 'on' || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https') ? 'https' : 'http';
+            return $scheme . '://' . $reqHost;
+        }
+    }
+    if (!$isPlaceholderApp) {
+        return $appScheme . '://' . $appHost;
+    }
+    if ($allowed) {
+        return 'https://' . $allowed[0];
+    }
+    return $appHost !== '' ? ($appScheme . '://' . $appHost) : 'https://localhost';
+}
+
+
+/** Báo lỗi hệ thống (500) về Telegram admin — bỏ qua lỗi 4xx/điều khiển luồng, chống spam 1 lỗi/vị trí mỗi 10 phút */
+function vpnAlertException(\Throwable $e): void {
+    if ($e instanceof \App\Core\ApiResponse) return;
+    if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface && $e->getStatusCode() < 500) return;
+    foreach ([
+        'Illuminate\\Validation\\ValidationException',
+        'Illuminate\\Auth\\AuthenticationException',
+        'Illuminate\\Auth\\Access\\AuthorizationException',
+        'Illuminate\\Session\\TokenMismatchException',
+        'Illuminate\\Database\\Eloquent\\ModelNotFoundException',
+        'Symfony\\Component\\HttpKernel\\Exception\\NotFoundHttpException',
+        'Symfony\\Component\\HttpKernel\\Exception\\MethodNotAllowedHttpException',
+    ] as $cls) {
+        if ($e instanceof $cls) return;
+    }
+    if (!function_exists('ptAdminTg')) return;
+    try {
+        $fp = 'tgerr:' . substr(sha1(get_class($e) . '|' . $e->getFile() . '|' . $e->getLine()), 0, 16);
+        $cache = cache();
+        if ($cache->get($fp)) return;      // đã báo gần đây → bỏ qua
+        $cache->put($fp, 1, 600);          // 10 phút / 1 lỗi cùng vị trí
+        $path = '';
+        try { $path = (string)(request()?->path() ?? ''); } catch (\Throwable $_) {}
+        $msg = "⚠️ Lỗi hệ thống (500)\n" . get_class($e)
+            . "\n" . mb_substr((string)$e->getMessage(), 0, 300)
+            . "\n📄 " . basename($e->getFile()) . ':' . $e->getLine()
+            . ($path !== '' ? "\n🔗 /" . $path : '');
+        ptAdminTg($msg);
+    } catch (\Throwable $_) {}
 }

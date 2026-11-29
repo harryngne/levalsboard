@@ -85,7 +85,7 @@ class Surfboard extends AbstractProtocol
         $totalTraffic = round($user['transfer_enable'] / (1024 * 1024 * 1024), 2);
         $unusedTraffic = $totalTraffic - $useTraffic;
         $expireDate = $user['expired_at'] === NULL ? 'Không giới hạn' : date('Y-m-d H:i:s', $user['expired_at']);
-        $subscribeInfo = "title={$appName} - Thông tin gói, content=Tải lên: {$upload}GB\\nTải xuống: {$download}GB\\nCòn lại: {$unusedTraffic}GB\\nTổng: {$totalTraffic}GB\\nHết hạn: {$expireDate}"   /* Sweetgram: dịch sang tiếng Việt */;
+        $subscribeInfo = "title={$appName} - Thông tin gói, content=Tải lên: {$upload}GB\\nTải xuống: {$download}GB\\nCòn lại: {$unusedTraffic}GB\\nTổng: {$totalTraffic}GB\\nHết hạn: {$expireDate}"   /* Levals: dịch sang tiếng Việt */;
         $config = str_replace('$subscribe_info', $subscribeInfo, $config);
 
         return response($config, 200)

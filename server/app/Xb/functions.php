@@ -1,7 +1,7 @@
 <?php
 /*
  * Cầu nối cho các lớp định dạng đăng ký chép từ Xboard (app/Xb/Protocols): admin_setting() + subscribe_template()
- * đọc từ cài đặt của Sweetgram. Mẫu mặc định: resources/xb-rules (y như resources/rules của Xboard).
+ * đọc từ cài đặt của Levals. Mẫu mặc định: resources/xb-rules (y như resources/rules của Xboard).
  */
 if (!function_exists('admin_setting')) {
     function admin_setting($key = null, $default = null)

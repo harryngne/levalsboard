@@ -15,6 +15,7 @@
         "laravel/octane": "^2.22",
         "laravel/tinker": "^2.10.1",
         "lbuchs/webauthn": "^2.2",
+        "predis/predis": "^3.8",
         "symfony/yaml": "^7.3",
         "workerman/workerman": "^5.1"
     },

@@ -8,7 +8,7 @@
 *Vận hành trên Laravel 12 · FrankenPHP (Octane) · MySQL 8.0+ · Redis & Horizon · WebSocket Thời Gian Thực*
 
 <p align="center">
-  <a href="https://github.com/harryngne/levalsboard"><img src="https://img.shields.io/badge/phi%C3%AAn%20b%E1%BA%A3n-v2.18.19-6366f1?style=for-the-badge" alt="Phiên bản" /></a>
+  <a href="https://github.com/harryngne/levalsboard"><img src="https://img.shields.io/badge/phi%C3%AAn%20b%E1%BA%A3n-v2.18.38-6366f1?style=for-the-badge" alt="Phiên bản" /></a>
   <img src="https://img.shields.io/badge/PHP-8.4%20FrankenPHP-777bb4?style=for-the-badge&logo=php&logoColor=white" alt="PHP 8.4 FrankenPHP" />
   <img src="https://img.shields.io/badge/CSDL%20M%E1%BA%B7c%20%C4%90%E1%BB%8Bnh-MySQL%208.0%2B-4479a1?style=for-the-badge&logo=mysql&logoColor=white" alt="MySQL Mặc định" />
   <img src="https://img.shields.io/badge/H%C3%A0ng%20%C4%90%E1%BB%A3i-Redis%20%2B%20Horizon-dc382d?style=for-the-badge&logo=redis&logoColor=white" alt="Redis Horizon" />

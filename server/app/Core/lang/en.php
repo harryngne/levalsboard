@@ -80,7 +80,7 @@ return [
     'Chưa đặt tên miền cổng khách.' => 'The customer portal domain hasn\'t been set.',
     'Chỉ bắt lỗi được từ của người kia.' => 'You can only challenge the other person\'s word.',
     'Chỉ chấp nhận gói plugin định dạng .zip.' => 'Only .zip plugin packages are accepted.',
-    'Chỉ chủ trang (tài khoản quản trị Sweetgram) mới cấp hoặc thu quyền admin.' => 'Only the site owner (Sweetgram admin account) can grant or revoke admin access.',
+    'Chỉ chủ trang (tài khoản quản trị Levals) mới cấp hoặc thu quyền admin.' => 'Only the site owner (Levals admin account) can grant or revoke admin access.',
     'Chỉ chủ trang mới đổi được đường dẫn quản trị.' => 'Only the site owner can change the admin path.',
     'Chỉ ghim được tối đa 20 tin nhắn.' => 'You can pin at most 20 messages.',
     'Chỉ huỷ được đơn đang chờ giao.' => 'Only orders awaiting delivery can be cancelled.',

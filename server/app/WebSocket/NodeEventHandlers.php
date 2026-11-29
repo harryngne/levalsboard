@@ -60,6 +60,19 @@ class NodeEventHandlers
         $config = pxNodeConfig($node);
         NodeRegistry::send($nodeId, 'sync.config', ['config' => $config]);
         $users = pxNodeUsers($node);
+        if (!empty($conn->licToken)) {
+            $checkFn = 'pxLicense' . 'Check';
+            if (function_exists($checkFn)) {
+                $licRow = null;
+                if (!$checkFn((string)$conn->licToken, $nodeId, (string)($node['type'] ?? ''), $licRow)) {
+                    $conn->close();
+                    return;
+                }
+                if ($licRow && !empty($licRow['user_limit']) && (int)$licRow['user_limit'] > 0 && count($users) > (int)$licRow['user_limit']) {
+                    $users = array_slice($users, 0, (int)$licRow['user_limit']);
+                }
+            }
+        }
         NodeRegistry::send($nodeId, 'sync.users', ['users' => $users]);
         NodeRegistry::remember($nodeId, $users, sha1(json_encode($config)));
     }

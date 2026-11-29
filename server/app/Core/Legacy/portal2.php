@@ -15,7 +15,7 @@ const PT_DISPOSABLE = ['mailinator.com', '10minutemail.com', 'guerrillamail.com'
 
 /* ---------- Giao diện trang đăng nhập (11.15) ---------- */
 const PT_BG_PRESETS = ['soft', 'aurora', 'ocean', 'sunset', 'forest', 'midnight', 'mono'];   // 11.22: soft = nền sáng nhẹ (như theme Xboard)
-function ptBgDir(): string { global $CFG; return rtrim((string)($CFG['upload_dir'] ?? storage_path('app/locket/uploads')), '/') . '/portal'; }
+function ptBgDir(): string { global $CFG; return rtrim((string)($CFG['upload_dir'] ?? storage_path('app/uploads')), '/') . '/portal'; }
 function ptLook(): array {
     $bg = ptCfg('pt_auth_bg') ?: 'aurora';
     if (str_starts_with($bg, 'upload:')) $b = ['type' => 'image', 'url' => '/api/v1/portal/background?f=' . rawurlencode(substr($bg, 7))];
@@ -827,18 +827,34 @@ function ptCommCancel(int $fromId): void { db()->prepare("UPDATE pt_comm_log SET
 
 /* ---------- Nhân viên hỗ trợ (khách có role = staff) ---------- */
 function ptStaff(): array { $a = ptRequire(); if (!in_array($a['role'] ?? 'user', ['staff', 'admin'], true)) fail('Chỉ nhân viên hỗ trợ mới dùng được.', 403); return $a; }
-/* ---------- 11.20 · Admin cổng khách: khách có role = admin quản trị được Cổng khách + Proxy / Node (không vào được phần Sweetgram) ---------- */
+/* ---------- 11.20 · Admin cổng khách: khách có role = admin quản trị được Cổng khách + Proxy / Node (không vào được phần Levals) ---------- */
 function ptAdminActor(): ?string {
     try { $a = ptMe(); } catch (\Throwable $e) { return null; }
     if (!$a || ($a['role'] ?? 'user') !== 'admin') return null;
+    if (!empty($a['_sid'])) {
+        try {
+            $st = db()->prepare('SELECT last_seen FROM pt_sessions WHERE id = ? AND revoked_at IS NULL');
+            $st->execute([(int)$a['_sid']]);
+            $ls = (string)$st->fetchColumn();
+            if ($ls !== '' && strtotime($ls . ' UTC') < time() - 86400) {
+                db()->prepare('UPDATE pt_sessions SET revoked_at = ? WHERE id = ?')->execute([lnow(), (int)$a['_sid']]);
+                unset($_SESSION['pt']);
+                return null;
+            }
+        } catch (\Throwable $e) {}
+    }
     return $GLOBALS['ADMIN_ACTOR'] = 'khách:' . $a['email'];
 }
 /** Phiên Laravel hiện tại là admin cổng khách? (dùng ở routes/web.php để trả trang quản trị) */
 function ptAdminSession($request): bool {
     try {
         $p = $request->session()->get('pt'); if (!is_array($p) || empty($p['id']) || empty($p['sid'])) return false;
-        $s = db()->prepare("SELECT 1 FROM pt_sessions s JOIN pt_accounts a ON a.id = s.account_id WHERE s.sid_hash = ? AND s.account_id = ? AND s.revoked_at IS NULL AND a.status = 'active' AND a.role = 'admin'");
-        $s->execute([hash('sha256', (string)$p['sid']), (int)$p['id']]); return (bool)$s->fetchColumn();
+        $s = db()->prepare("SELECT s.last_seen FROM pt_sessions s JOIN pt_accounts a ON a.id = s.account_id WHERE s.sid_hash = ? AND s.account_id = ? AND s.revoked_at IS NULL AND a.status = 'active' AND a.role = 'admin'");
+        $s->execute([hash('sha256', (string)$p['sid']), (int)$p['id']]);
+        $ls = $s->fetchColumn();
+        if ($ls === false) return false;
+        if (is_string($ls) && $ls !== '' && strtotime($ls . ' UTC') < time() - 86400) return false;
+        return true;
     } catch (\Throwable $e) { return false; }
 }
 function ptOwner(): bool { return vpnOwner(); }   // levals-vpn: chủ trang = admin trong vpn_owners
