@@ -16,6 +16,7 @@ class Loon extends AbstractProtocol
         Server::TYPE_HYSTERIA,
         Server::TYPE_VLESS,
         Server::TYPE_ANYTLS,
+        Server::TYPE_SNELL,
     ];
 
     protected $protocolRequirements = [
@@ -50,6 +51,9 @@ class Loon extends AbstractProtocol
             }
             if ($item['type'] === Server::TYPE_ANYTLS) {
                 $uri .= self::buildAnyTLS($item['password'], $item);
+            }
+            if ($item['type'] === Server::TYPE_SNELL) {
+                $uri .= self::buildSnell($item['password'], $item);
             }
         }
         return response($uri)
@@ -103,6 +107,22 @@ class Loon extends AbstractProtocol
         $config = array_filter($config);
         $uri = implode(',', $config) . "\r\n";
         return $uri;
+    }
+
+    /** Levals · Snell (Loon): "name=Snell, host, port, psk=uuid, version=3". */
+    public static function buildSnell($password, $server)
+    {
+        $ps = $server['protocol_settings'] ?? [];
+        $ver = (int)(data_get($ps, 'version', 3));
+        if ($ver < 2) $ver = 2;
+        $config = [
+            "{$server['name']}=Snell",
+            "{$server['host']}",
+            "{$server['port']}",
+            "psk={$password}",
+            "version={$ver}",
+        ];
+        return implode(',', array_filter($config)) . "\r\n";
     }
 
     public static function buildVmess($uuid, $server)

@@ -43,6 +43,7 @@ final class Dict
         'naive',
         'http',
         'mieru',
+        'snell',
     ];
 
     /**

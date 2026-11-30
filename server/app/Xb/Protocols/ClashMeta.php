@@ -25,6 +25,7 @@ class ClashMeta extends AbstractProtocol
         Server::TYPE_SOCKS,
         Server::TYPE_HTTP,
         Server::TYPE_MIERU,
+        Server::TYPE_SNELL,
     ];
 
     protected $protocolRequirements = [
@@ -196,6 +197,10 @@ class ClashMeta extends AbstractProtocol
                 array_push($proxy, self::buildMieru($item['password'], $item));
                 array_push($proxies, $item['name']);
             }
+            if ($item['type'] === Server::TYPE_SNELL) {
+                array_push($proxy, self::buildSnell($item['password'], $item));
+                array_push($proxies, $item['name']);
+            }
         }
 
         $config['proxies'] = array_merge($config['proxies'] ? $config['proxies'] : [], $proxy);
@@ -230,6 +235,23 @@ class ClashMeta extends AbstractProtocol
         // });
 
         return $config;
+    }
+
+    /** Levals · Snell (Clash.Meta/Mihomo): type snell, psk=uuid, version, udp (v3+). */
+    public static function buildSnell($password, $server)
+    {
+        $ps = $server['protocol_settings'] ?? [];
+        $ver = (int)(data_get($ps, 'version', 3));
+        if ($ver < 2) $ver = 2;
+        $array = [];
+        $array['name'] = $server['name'];
+        $array['type'] = 'snell';
+        $array['server'] = $server['host'];
+        $array['port'] = (int)$server['port'];
+        $array['psk'] = data_get($server, 'password', $password);
+        $array['version'] = $ver;
+        if ($ver >= 3) $array['udp'] = true;
+        return $array;
     }
 
     public static function buildShadowsocks($password, $server)

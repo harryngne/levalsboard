@@ -72,6 +72,7 @@ class Surge extends AbstractProtocol
                 case Server::TYPE_HTTP: $line = self::buildHttp($item['password'], $item); break;
                 case Server::TYPE_TUIC: $line = self::buildTuic($item['password'], $item); break;
                 case Server::TYPE_VLESS: $line = self::buildVless($item['password'], $item); break;
+                case Server::TYPE_SNELL: $line = self::buildSnell($item['password'], $item); break;
             }
             if ($line === '') continue;
             $seen[$item['name']] = true;
@@ -205,6 +206,25 @@ class Surge extends AbstractProtocol
         $uri = implode(',', $config);
         $uri .= "\r\n";
         return $uri;
+    }
+
+    /** Levals · Snell (Surge): "name = snell, host, port, psk=<uuid>, version=3, reuse=true, tfo=true". v3+ hỗ trợ UDP. */
+    public static function buildSnell($password, $server)
+    {
+        $ps = $server['protocol_settings'] ?? [];
+        $ver = (int)(data_get($ps, 'version', 3));
+        if ($ver < 2) $ver = 2;
+        $config = [
+            "{$server['name']} = snell",
+            "{$server['host']}",
+            "{$server['port']}",
+            "psk={$password}",
+            "version={$ver}",
+            'reuse=true',
+            'tfo=true',
+        ];
+        $config = array_filter($config);
+        return implode(', ', $config) . "\r\n";
     }
 
     public static function buildVmess($uuid, $server)

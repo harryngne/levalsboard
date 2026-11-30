@@ -21,6 +21,7 @@ class Stash extends AbstractProtocol
         Server::TYPE_ANYTLS,
         Server::TYPE_SOCKS,
         Server::TYPE_HTTP,
+        Server::TYPE_SNELL,
     ];
     protected $protocolRequirements = [
         // Global rules applied regardless of client version (features Stash never supports)
@@ -135,6 +136,10 @@ class Stash extends AbstractProtocol
                 array_push($proxy, self::buildHttp($item['password'], $item));
                 array_push($proxies, $item['name']);
             }
+            if ($item['type'] === Server::TYPE_SNELL) {
+                array_push($proxy, self::buildSnell($item['password'], $item));
+                array_push($proxies, $item['name']);
+            }
         }
 
         $config['proxies'] = array_merge($config['proxies'] ? $config['proxies'] : [], $proxy);
@@ -152,6 +157,24 @@ class Stash extends AbstractProtocol
             ->header('subscription-userinfo', "upload={$user['u']}; download={$user['d']}; total={$user['transfer_enable']}; expire={$user['expired_at']}")
             ->header('profile-update-interval', '24')
             ->header('content-disposition', 'attachment;filename*=UTF-8\'\'' . rawurlencode($appName));
+    }
+
+    /** Levals · Snell (Stash/Clash.Meta yaml): type snell, psk=uuid, version, udp (v3+). */
+    public static function buildSnell($password, $server)
+    {
+        $ps = $server['protocol_settings'] ?? [];
+        $ver = (int)(data_get($ps, 'version', 3));
+        if ($ver < 2) $ver = 2;
+        $array = [
+            'name' => $server['name'],
+            'type' => 'snell',
+            'server' => $server['host'],
+            'port' => (int)$server['port'],
+            'psk' => data_get($server, 'password', $password),
+            'version' => $ver,
+        ];
+        if ($ver >= 3) $array['udp'] = true;
+        return $array;
     }
 
     public static function buildShadowsocks($uuid, $server)

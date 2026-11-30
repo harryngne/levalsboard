@@ -16,5 +16,6 @@ final class Server
     public const TYPE_NAIVE = 'naive';
     public const TYPE_HTTP = 'http';
     public const TYPE_MIERU = 'mieru';
-    public const VALID_TYPES = ['hysteria', 'vless', 'trojan', 'vmess', 'tuic', 'shadowsocks', 'anytls', 'socks', 'naive', 'http', 'mieru'];
+    public const TYPE_SNELL = 'snell';
+    public const VALID_TYPES = ['hysteria', 'vless', 'trojan', 'vmess', 'tuic', 'shadowsocks', 'anytls', 'socks', 'naive', 'http', 'mieru', 'snell'];
 }

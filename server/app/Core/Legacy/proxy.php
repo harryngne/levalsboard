@@ -15,7 +15,7 @@
  */
 declare(strict_types=1);
 
-const PX_TYPES = ['vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria', 'tuic', 'anytls', 'socks', 'naive', 'http', 'mieru'];
+const PX_TYPES = ['vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria', 'tuic', 'anytls', 'socks', 'naive', 'http', 'mieru', 'snell'];
 const PX_TYPE_ALIAS = ['v2ray' => 'vmess', 'hysteria2' => 'hysteria', 'v2node' => null];
 const PX_TPL_NAMES = ['clashmeta', 'clash', 'stash', 'singbox', 'surge', 'surfboard'];
 const PX_SS2022 = ['2022-blake3-aes-128-gcm' => [16, 16], '2022-blake3-aes-256-gcm' => [32, 32], '2022-blake3-chacha20-poly1305' => [32, 32]];
@@ -85,6 +85,7 @@ function pxDefaults(string $type): array {
         'naive' => ['tls' => 1, 'network' => 'tcp', 'tls_settings' => $tlsS],
         'socks', 'http' => ['tls' => 0, 'tls_settings' => $tlsS],
         'mieru' => ['transport' => 'TCP', 'traffic_pattern' => '', 'mtu' => 1400, 'multiplex' => $mux],
+        'snell' => ['cipher' => 'aes-128-gcm', 'version' => 3],
         default => [],
     };
     return $proto ? ($proto + $adv) : [];
@@ -234,6 +235,7 @@ function pxNodeConfig(array $node): array {
         'anytls' => $base + ['tls' => (int)($ps['tls_mode'] ?? 1), 'server_name' => pxGet($ps, 'tls.server_name'), 'tls_settings' => (int)($ps['tls_mode'] ?? 1) === 2 ? (function () use ($ps) { $r = $ps['reality_settings'] ?? []; $sp = (string)($r['server_port'] ?? ''); if (!empty($r['server_name']) && $sp !== '' && $sp !== '443') $r['dest'] = $r['server_name'] . ':' . $sp; return $r; })() : $ps['tls'], 'padding_scheme' => $ps['padding_scheme']],
         'socks', 'naive', 'http' => $base + ['tls' => (int)($ps['tls'] ?? 0), 'tls_settings' => $ps['tls_settings']],
         'mieru' => $base + ['transport' => $ps['transport'] ?? 'TCP', 'traffic_pattern' => $ps['traffic_pattern'] ?? '', 'mtu' => (int)($ps['mtu'] ?? 1400)],
+        'snell' => $base + ['cipher' => $ps['cipher'] ?? 'aes-128-gcm'],
         default => $base,
     };
     // Cài đặt nâng cao cấp node & danh sách chặn IP cho levals-node (nhân native)
