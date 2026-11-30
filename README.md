@@ -282,7 +282,8 @@ docker logs levalsboard-app | head -n 40
      - **MySQL 8.0** (or MariaDB 10.11+)
      - **Redis 7**
      - **Supervisor** (Process Manager)
-   - *(No PHP-FPM installation is required — LevalsBoard ships with self-contained FrankenPHP 8.4!)*
+     - **PHP 8.2+ (8.4 recommended)** + the required extensions — the default install runs on **php-fpm**.
+   - *(Prefer a zero-dependency runtime? Re-run the installer with `OCTANE=1` to bundle self-contained FrankenPHP 8.4 — then no system PHP/php-fpm is needed.)*
 2. **Create MySQL Database**:
    - Go to **aaPanel → Databases → Add Database**:
      - Database Name: `levalsboard` (`utf8mb4`)
@@ -300,11 +301,11 @@ docker logs levalsboard-app | head -n 40
    ```
    *The installer verifies MySQL, auto-detects Redis to enable **Laravel Horizon**, runs migrations, creates the admin user, registers `levalsboard` in Supervisor, and configures zero-downtime auto-update.*
 4. **Add Website & SSL in aaPanel**:
-   - **Website → Add site**: Domain `dash.yourdomain.com`, PHP Version = **Static**, Root = `/www/wwwroot/levalsboard/server/public`.
+   - **Website → Add site**: Domain `dash.yourdomain.com`, **PHP Version = 8.4** (default php-fpm mode) — or **Static** if you installed with `OCTANE=1` — Root = `/www/wwwroot/levalsboard/server/public`.
    - **SSL → Let's Encrypt**: Apply & enable **Force HTTPS**.
-   - **Conf**: Paste the contents of [`deploy/nginx-vpn.conf`](deploy/nginx-vpn.conf) inside `server { ... }` right below `#SSL-END`, then **Save**.
+   - **Conf**: Paste [`deploy/nginx-vpn-fpm.conf`](deploy/nginx-vpn-fpm.conf) (default php-fpm mode — fix its `fastcgi_pass`) **or** [`deploy/nginx-vpn.conf`](deploy/nginx-vpn.conf) (if installed with `OCTANE=1`) inside `server { ... }` right below `#SSL-END`, then **Save**.
 
-> **Optional — run on plain php-fpm (Octane is optional, like Xboard):** FrankenPHP/Octane is only the HTTP layer; the WebSocket, scheduler and queue run as separate processes. To run without FrankenPHP: install **PHP 8.2+/8.4 + the extensions above (with OPcache)**, set **`VPN_HTTP=fpm`** in `.env`, give the site a real PHP version (not "Static"), paste [`deploy/nginx-vpn-fpm.conf`](deploy/nginx-vpn-fpm.conf) and fix its `fastcgi_pass`, and change the Supervisor command to `php /www/wwwroot/levalsboard/server/vpn.php`. In this mode `vpn.php` runs no Octane — it only supervises `vpn:ws` + `vpn:tick` + Horizon/queue, while nginx + php-fpm serve `public/`. FrankenPHP stays the faster default.
+> **Runtime — php-fpm by default, Octane optional:** the installer runs in **php-fpm mode by default** (needs system **PHP 8.2+/8.4 + the extensions above, OPcache on**) — set the site to a real PHP version (not "Static"), use [`deploy/nginx-vpn-fpm.conf`](deploy/nginx-vpn-fpm.conf) and fix its `fastcgi_pass`. For higher performance, re-run the installer with **`OCTANE=1`** to bundle self-contained **FrankenPHP (Laravel Octane)** instead (no system PHP needed; uses [`deploy/nginx-vpn.conf`](deploy/nginx-vpn.conf) proxying to `127.0.0.1:8110`). The mode is recorded as `VPN_HTTP` in `.env` (`fpm` or `octane`); either way the WebSocket, scheduler and queue run as separate processes under one `vpn.php` supervisor.
 
 ---
 

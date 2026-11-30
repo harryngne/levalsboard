@@ -235,7 +235,7 @@ docker logs levalsboard-app | head -n 40
    ```
 4. 在 **Website → Add site** 添加纯静态站点（PHP = `Static`，根目录 `/www/wwwroot/levalsboard/server/public`），申请 Let's Encrypt 证书后，将 [`deploy/nginx-vpn.conf`](deploy/nginx-vpn.conf) 粘贴至 `#SSL-END` 下方保存即可。
 
-> **可选 — 使用纯 php-fpm 运行（Octane 为可选，与 Xboard 一致）：** FrankenPHP/Octane 仅是 HTTP 层；WebSocket、计划任务与队列均为独立进程。若不使用 FrankenPHP：安装 **PHP 8.2+/8.4 及上述扩展（开启 OPcache）**，在 `.env` 设置 **`VPN_HTTP=fpm`**，为站点选择真实 PHP 版本（勿选 "Static"），粘贴 [`deploy/nginx-vpn-fpm.conf`](deploy/nginx-vpn-fpm.conf) 并修改 `fastcgi_pass`，再将 Supervisor 命令改为 `php /www/wwwroot/levalsboard/server/vpn.php`。此时 `vpn.php` 不运行 Octane，仅监管 `vpn:ws` + `vpn:tick` + Horizon/队列，由 nginx + php-fpm 直接服务 `public/`。FrankenPHP 仍为更快的默认方案。
+> **运行时 — 默认 php-fpm，Octane 为可选：** 安装器**默认以 php-fpm 模式运行**（需系统 **PHP 8.2+/8.4 及上述扩展，开启 OPcache**）——站点选择真实 PHP 版本（勿选 "Static"），使用 [`deploy/nginx-vpn-fpm.conf`](deploy/nginx-vpn-fpm.conf) 并修改 `fastcgi_pass`。若需更高性能，使用 **`OCTANE=1`** 重新安装，改用自带的 **FrankenPHP（Laravel Octane）**（无需系统 PHP；使用 [`deploy/nginx-vpn.conf`](deploy/nginx-vpn.conf) 反代至 `127.0.0.1:8110`）。模式记录在 `.env` 的 `VPN_HTTP`（`fpm` 或 `octane`）；两种模式下 WebSocket、计划任务与队列都作为独立进程由单一 `vpn.php` 监管。
 
 ### 3️⃣ 1Panel 面板部署
 1. 将本仓库克隆至 `/opt/1panel/docker/compose/levalsboard`，复制 `.env.docker.example` 为 `.env` 并修改参数，通过 `docker compose up -d --build`（或在 **1Panel → 容器 → 编排** 导入）启动服务。

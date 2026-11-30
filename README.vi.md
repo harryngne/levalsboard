@@ -305,7 +305,7 @@ docker logs levalsboard-app | head -n 40
    - **SSL → Let's Encrypt**: Xin chứng chỉ và bật **Force HTTPS**.
    - **Conf**: Dán toàn bộ nội dung [`deploy/nginx-vpn.conf`](deploy/nginx-vpn.conf) vào bên trong `server { ... }`, ngay dưới dòng `#SSL-END` → bấm **Save**.
 
-> **Tuỳ chọn — chạy bằng php-fpm thuần (Octane là tuỳ chọn, giống Xboard):** FrankenPHP/Octane chỉ là tầng HTTP; WebSocket, scheduler và queue chạy tiến trình riêng. Để chạy không cần FrankenPHP: cài **PHP 8.2+/8.4 + các extension ở trên (bật OPcache)**, đặt **`VPN_HTTP=fpm`** trong `.env`, chọn phiên bản PHP cho site (không để "Static"), dán [`deploy/nginx-vpn-fpm.conf`](deploy/nginx-vpn-fpm.conf) và sửa `fastcgi_pass`, rồi đổi lệnh Supervisor thành `php /www/wwwroot/levalsboard/server/vpn.php`. Khi đó `vpn.php` không chạy Octane — chỉ giám sát `vpn:ws` + `vpn:tick` + Horizon/queue, còn nginx + php-fpm phục vụ `public/`. FrankenPHP vẫn là mặc định nhanh hơn.
+> **Runtime — mặc định php-fpm, Octane là tuỳ chọn:** installer chạy **php-fpm mặc định** (cần **PHP 8.2+/8.4 + extension ở trên, bật OPcache**) — site chọn phiên bản PHP thật (không để "Static"), dùng [`deploy/nginx-vpn-fpm.conf`](deploy/nginx-vpn-fpm.conf) và sửa `fastcgi_pass`. Muốn hiệu năng cao hơn, cài lại với **`OCTANE=1`** để dùng **FrankenPHP (Octane)** tự chứa (không cần PHP hệ thống; dùng [`deploy/nginx-vpn.conf`](deploy/nginx-vpn.conf) proxy về `127.0.0.1:8110`). Chế độ lưu trong `.env` là `VPN_HTTP` (`fpm` hoặc `octane`); cả hai đều có WebSocket, scheduler, queue chạy tiến trình riêng dưới một bộ giám sát `vpn.php`.
 
 ---
 

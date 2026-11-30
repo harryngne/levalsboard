@@ -24,6 +24,9 @@ BRANCH=${BRANCH:-main}
 REPO_URL=${REPO_URL:-https://github.com/harryngne/levalsboard.git}
 PROG=${PROG:-levalsboard}
 
+# Mặc định: chạy bằng php-fpm hệ thống (KHÔNG cần FrankenPHP). Bật Octane/FrankenPHP (nhanh hơn) bằng: OCTANE=1
+OCTANE=${OCTANE:-0}
+
 VPN_DB=${VPN_DB:-mysql}
 DB_HOST=${DB_HOST:-127.0.0.1}
 DB_PORT=${DB_PORT:-3306}
@@ -66,18 +69,41 @@ git -C "$REPO" fetch -q origin "$BRANCH" && git -C "$REPO" reset -q --hard "orig
 mkdir -p "$APP/server" "$APP/bin"
 rsync -a --exclude=/.env --exclude=/vendor/ --exclude=/storage/ "$REPO/server/" "$APP/server/"
 
-say "2/7 · Installing FrankenPHP (PHP 8.4 + Octane Runtime)"
-if [ ! -x "$APP/bin/frankenphp" ]; then
-  case "$(uname -m)" in
-    x86_64|amd64) ARCH=x86_64 ;;
-    aarch64|arm64) ARCH=aarch64 ;;
-    *) echo "Unsupported CPU architecture: $(uname -m)"; exit 1 ;;
-  esac
-  curl -fL --retry 3 -o "$APP/bin/frankenphp" "https://github.com/php/frankenphp/releases/latest/download/frankenphp-linux-$ARCH"
-  chmod +x "$APP/bin/frankenphp"
+if [ "$OCTANE" = "1" ]; then
+  say "2/7 · Installing FrankenPHP (PHP 8.4 + Octane Runtime) [OCTANE=1]"
+  if [ ! -x "$APP/bin/frankenphp" ]; then
+    case "$(uname -m)" in
+      x86_64|amd64) ARCH=x86_64 ;;
+      aarch64|arm64) ARCH=aarch64 ;;
+      *) echo "Unsupported CPU architecture: $(uname -m)"; exit 1 ;;
+    esac
+    curl -fL --retry 3 -o "$APP/bin/frankenphp" "https://github.com/php/frankenphp/releases/latest/download/frankenphp-linux-$ARCH"
+    chmod +x "$APP/bin/frankenphp"
+  fi
+  [ -x "$APP/server/frankenphp" ] || cp -a "$APP/bin/frankenphp" "$APP/server/"
+  PHP=("$APP/bin/frankenphp" php-cli)
+  HTTP_MODE=octane
+  DAEMON_CMD="$APP/bin/frankenphp php-cli $APP/server/vpn.php"
+else
+  say "2/7 · Detecting system PHP (php-fpm mode — mặc định; Octane là tuỳ chọn OCTANE=1)"
+  PHPBIN=""
+  for c in /www/server/php/84/bin/php /www/server/php/83/bin/php /www/server/php/82/bin/php php8.4 php8.3 php8.2 php; do
+    p="$(command -v "$c" 2>/dev/null || { [ -x "$c" ] && echo "$c"; })"; [ -n "$p" ] || continue
+    ver="$("$p" -r 'echo PHP_VERSION_ID;' 2>/dev/null || echo 0)"
+    if [ "${ver:-0}" -ge 80200 ] 2>/dev/null; then PHPBIN="$p"; break; fi
+  done
+  if [ -z "$PHPBIN" ]; then
+    echo "ERROR: Không tìm thấy PHP >= 8.2. Cài PHP 8.4 (aaPanel: App Store -> PHP 8.4, kèm các extension trong README) rồi chạy lại,"
+    echo "       hoặc dùng OCTANE=1 để cài kèm FrankenPHP tự chứa (không cần PHP hệ thống)."
+    exit 1
+  fi
+  need_ext="$("$PHPBIN" -r '$n=["pdo","mbstring","openssl","curl","bcmath","ctype","tokenizer","fileinfo","zip","gmp"];echo implode(",",array_values(array_filter($n,fn($e)=>!extension_loaded($e))));' 2>/dev/null || echo "")"
+  [ -z "$need_ext" ] || echo "CẢNH BÁO: PHP ($PHPBIN) thiếu extension: $need_ext — bật trong aaPanel (PHP -> Install extensions) nếu composer/migrate lỗi."
+  echo "Dùng PHP hệ thống: $PHPBIN ($("$PHPBIN" -r 'echo PHP_VERSION;' 2>/dev/null))"
+  PHP=("$PHPBIN")
+  HTTP_MODE=fpm
+  DAEMON_CMD="$PHPBIN $APP/server/vpn.php"
 fi
-[ -x "$APP/server/frankenphp" ] || cp -a "$APP/bin/frankenphp" "$APP/server/"
-PHP=("$APP/bin/frankenphp" php-cli)
 
 say "3/7 · Installing PHP vendor packages (Composer)"
 CPH=/root/composer.phar
@@ -103,6 +129,7 @@ if [ ! -f "$ENVF" ]; then
   setenv APP_URL "$URL"
   setenv VPN_PORT "$PORT"
   setenv VPN_WS_PORT "$WS_PORT"
+  setenv VPN_HTTP "$HTTP_MODE"   # fpm (mặc định, nginx+php-fpm) | octane (FrankenPHP, khi OCTANE=1)
 
   if [ "$VPN_DB" = "mysql" ]; then
     # Auto-create database & user if MYSQL_ROOT_PASS is supplied
@@ -176,12 +203,12 @@ say "5/7 · Running Database Migrations & Initial Seed"
 (cd "$APP/server" && asw "${PHP[@]}" artisan migrate --force --no-interaction)
 (cd "$APP/server" && VPN_ADMIN_EMAIL="${VPN_ADMIN_EMAIL:-}" VPN_ADMIN_PASSWORD="${VPN_ADMIN_PASSWORD:-}" "${PHP[@]}" artisan db:seed --force --no-interaction)
 chown -R "$WEBUSER:$WEBUSER" "$APP/server/storage"
-[ -n "${VPN_ADMIN_EMAIL:-}" ] || echo "Tip: Create an admin anytime via: cd $APP/server && VPN_ADMIN_EMAIL=you@example.com $APP/bin/frankenphp php-cli artisan db:seed --class=AdminSeeder --force"
+[ -n "${VPN_ADMIN_EMAIL:-}" ] || echo "Tip: Create an admin anytime via: cd $APP/server && VPN_ADMIN_EMAIL=you@example.com ${PHP[*]} artisan db:seed --class=AdminSeeder --force"
 
-say "6/7 · Registering Background Daemon ($PROG: Octane + Scheduler + Horizon + WebSocket)"
+say "6/7 · Registering Background Daemon ($PROG · $HTTP_MODE: $([ "$HTTP_MODE" = octane ] && echo 'Octane + ')Scheduler + Horizon + WebSocket)"
 PROF=/www/server/panel/plugin/supervisor/profile
 INI="[program:$PROG]
-command=$APP/bin/frankenphp php-cli $APP/server/vpn.php
+command=$DAEMON_CMD
 directory=$APP/server
 autorestart=true
 startsecs=3
@@ -209,13 +236,13 @@ if [ -n "$SC" ]; then
 elif command -v systemctl >/dev/null; then
   cat > "/etc/systemd/system/$PROG.service" <<UNIT
 [Unit]
-Description=LevalsBoard (FrankenPHP Octane + Scheduler + Horizon + WebSocket)
+Description=LevalsBoard ($HTTP_MODE: Scheduler + Horizon + WebSocket)
 After=network.target mysql.service mariadb.service redis.service
 
 [Service]
 User=$WEBUSER
 WorkingDirectory=$APP/server
-ExecStart=$APP/bin/frankenphp php-cli $APP/server/vpn.php
+ExecStart=$DAEMON_CMD
 Restart=always
 RestartSec=3
 KillMode=control-group
@@ -225,14 +252,18 @@ WantedBy=multi-user.target
 UNIT
   systemctl daemon-reload && systemctl enable -q --now "$PROG" && systemctl restart "$PROG"
 else
-  echo "Supervisor / systemd not found — run manually: $APP/bin/frankenphp php-cli $APP/server/vpn.php"
+  echo "Supervisor / systemd not found — run manually: $DAEMON_CMD"
 fi
 
-for i in $(seq 1 20); do curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/up" 2>/dev/null | grep -q 200 && break; sleep 2; done
-curl -s -o /dev/null -w "Healthcheck on 127.0.0.1:$PORT/up -> HTTP %{http_code}\n" "http://127.0.0.1:$PORT/up" || true
+if [ "$HTTP_MODE" = "octane" ]; then
+  for i in $(seq 1 20); do curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/up" 2>/dev/null | grep -q 200 && break; sleep 2; done
+  curl -s -o /dev/null -w "Healthcheck on 127.0.0.1:$PORT/up -> HTTP %{http_code}\n" "http://127.0.0.1:$PORT/up" || true
+else
+  echo "Chế độ php-fpm: HTTP do nginx + php-fpm phục vụ public/ (không có server cổng $PORT). Nền (WS/scheduler/queue) chạy qua Supervisor."
+fi
 
 say "7/7 · Enabling Zero-Downtime Auto-Update Cron"
-[ -f /root/levalsboard-autodeploy.env ] || printf 'REPO=%s\nAPP=%s\nBRANCH=%s\nPROG=%s\nPORT=%s\nWEBUSER=%s\n' "$REPO" "$APP" "$BRANCH" "$PROG" "$PORT" "$WEBUSER" > /root/levalsboard-autodeploy.env
+[ -f /root/levalsboard-autodeploy.env ] || printf 'REPO=%s\nAPP=%s\nBRANCH=%s\nPROG=%s\nPORT=%s\nWEBUSER=%s\nPHP_BIN=%s\nHTTP_MODE=%s\n' "$REPO" "$APP" "$BRANCH" "$PROG" "$PORT" "$WEBUSER" "${PHP[*]}" "$HTTP_MODE" > /root/levalsboard-autodeploy.env
 mkdir -p /var/lib/levalsboard-autodeploy
 git -C "$REPO" rev-parse HEAD > /var/lib/levalsboard-autodeploy/deployed
 cp -a "$APP/server/composer.json" /var/lib/levalsboard-autodeploy/composer.json.prev
@@ -240,4 +271,8 @@ cp -a "$APP/server/composer.lock" /var/lib/levalsboard-autodeploy/composer.lock.
 LINE="* * * * * bash $REPO/deploy/autodeploy.sh >> /var/log/levalsboard-autodeploy.log 2>&1"
 ( crontab -l 2>/dev/null | grep -v 'levalsboard-repo/deploy/autodeploy.sh' ; echo "$LINE" ) | crontab -
 
-say "Done! Point your Nginx / OpenResty site root to $APP/server/public and include deploy/nginx-vpn.conf (proxying HTTP -> 127.0.0.1:$PORT and /ws -> 127.0.0.1:$WS_PORT)."
+if [ "$HTTP_MODE" = "octane" ]; then
+  say "Done! Point your Nginx / OpenResty site root to $APP/server/public and include deploy/nginx-vpn.conf (proxying HTTP -> 127.0.0.1:$PORT and /ws -> 127.0.0.1:$WS_PORT)."
+else
+  say "Done (php-fpm mode)! Trong aaPanel: đặt site dùng PHP 8.2+/8.4 (KHÔNG để Static), root = $APP/server/public, rồi dán deploy/nginx-vpn-fpm.conf (sửa fastcgi_pass cho đúng socket php-fpm; /ws -> 127.0.0.1:$WS_PORT). Muốn hiệu năng cao hơn, cài lại với OCTANE=1 để dùng FrankenPHP."
+fi

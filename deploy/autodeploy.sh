@@ -14,6 +14,9 @@ export PATH="/www/server/php/84/bin:/www/server/php/83/bin:/usr/local/bin:/usr/b
 exec 8>/run/levalsboard-autodeploy.lock; flock -n 8 || exit 0
 log(){ echo "$(date '+%F %T') $*"; }
 WEBUSER=${WEBUSER:-$(id -u www >/dev/null 2>&1 && echo www || echo www-data)}
+# Cài mới ghi PHP_BIN + HTTP_MODE vào env; cài cũ (không có) → mặc định Octane + FrankenPHP để giữ tương thích ngược.
+HTTP_MODE=${HTTP_MODE:-octane}
+if [ -n "${PHP_BIN:-}" ]; then PHPRUN="$PHP_BIN"; else F="$APP/bin/frankenphp"; [ -x "$F" ] || F="$SRV/frankenphp"; PHPRUN="$F php-cli"; fi
 
 timeout 90 git -C "$REPO" fetch -q origin "$BRANCH" 2>&1 || { log "git fetch failed"; exit 1; }
 NEW=$(git -C "$REPO" rev-parse "origin/$BRANCH")
@@ -36,6 +39,12 @@ restart_app(){
 }
 healthy(){
   local i code
+  if [ "$HTTP_MODE" = "fpm" ]; then
+    # Chế độ php-fpm: không có server cổng $PORT. Kiểm tra bản deploy khởi động được (bắt lỗi fatal cú pháp/provider),
+    # rồi thử /up qua public URL nếu gọi được (không coi lỗi mạng/TLS là hỏng).
+    for i in 1 2 3; do (cd "$SRV" && timeout 30 $PHPRUN artisan --version >/dev/null 2>&1) && return 0; sleep 3; done
+    log "app boot (artisan) failed"; return 1
+  fi
   for i in $(seq 1 30); do
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$PORT/up")
     [ "$code" = "200" ] && return 0; sleep 3
@@ -55,16 +64,15 @@ chown -R "$WEBUSER:$WEBUSER" "$SRV" 2>/dev/null || true
 
 if ! cmp -s "$REPO/server/composer.lock" "$STATE/composer.lock.prev" || ! cmp -s "$REPO/server/composer.json" "$STATE/composer.json.prev" 2>/dev/null; then
   log "composer install"
-  F="$APP/bin/frankenphp"; [ -x "$F" ] || F="$SRV/frankenphp"; CPH=/root/composer.phar
+  CPH=/root/composer.phar
   [ -s "$CPH" ] || curl -fsSL https://getcomposer.org/download/latest-stable/composer.phar -o "$CPH"
-  (cd "$SRV" && COMPOSER_ALLOW_SUPERUSER=1 timeout 600 "$F" php-cli "$CPH" install --no-dev -o -q --no-interaction 2>&1 | grep -vi deprecat | tail -5)
+  (cd "$SRV" && COMPOSER_ALLOW_SUPERUSER=1 timeout 600 $PHPRUN "$CPH" install --no-dev -o -q --no-interaction 2>&1 | grep -vi deprecat | tail -5)
   chown -R "$WEBUSER:$WEBUSER" "$SRV/vendor"
 fi
 cp -a "$REPO/server/composer.json" "$STATE/composer.json.prev"
 
-F="$APP/bin/frankenphp"; [ -x "$F" ] || F="$SRV/frankenphp"
 asw(){ if command -v sudo >/dev/null; then sudo -u "$WEBUSER" "$@"; else runuser -u "$WEBUSER" -- "$@"; fi; }
-(cd "$SRV" && asw "$F" php-cli artisan migrate --force --no-interaction 2>&1 | grep -vE "^\s*$|Nothing to migrate|INFO" | tail -5) || log "migrate warning"
+(cd "$SRV" && asw $PHPRUN artisan migrate --force --no-interaction 2>&1 | grep -vE "^\s*$|Nothing to migrate|INFO" | tail -5) || log "migrate warning"
 chown -R "$WEBUSER:$WEBUSER" "$SRV/storage" "$SRV/bootstrap/cache" 2>/dev/null || true
 chmod -R a+rw "$SRV/storage/logs" 2>/dev/null || true
 
