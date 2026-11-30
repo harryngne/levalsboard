@@ -34,10 +34,16 @@ usleep(800000);
 @unlink("$SERVER/storage/logs/octane-server-state.json");
 
 $workers = (int)($ENV['VPN_WORKERS'] ?? 4) ?: 4;
-$jobs = [
-    'octane' => ['cmd' => [...$php, $art, 'octane:frankenphp', "--caddyfile=$SERVER/Caddyfile", '--host=127.0.0.1', "--port=$port", "--workers=$workers", '--max-requests=1000', '--admin-port=' . ((int)($ENV['VPN_ADMIN_PORT'] ?? 2029) ?: 2029)], 'main' => true],
-    'tick' => ['cmd' => [...$php, $art, 'vpn:tick', "--url=http://127.0.0.1:$port", '--parent=' . getmypid()], 'delay' => 3],
-];
+// VPN_HTTP: octane (FrankenPHP, mặc định) | fpm (nginx + php-fpm quản lý tầng HTTP bên ngoài — Octane là tuỳ chọn như Xboard).
+// Ở chế độ fpm, vpn.php chỉ giám sát các tiến trình nền (WebSocket, lịch biểu, hàng đợi); web do nginx+php-fpm phục vụ public/.
+$httpMode = strtolower($ENV['VPN_HTTP'] ?? 'octane');
+$tickUrl = $httpMode === 'fpm' ? ($ENV['VPN_TICK_URL'] ?? "http://127.0.0.1:$port") : "http://127.0.0.1:$port";
+$jobs = [];
+if ($httpMode !== 'fpm') {
+    $jobs['octane'] = ['cmd' => [...$php, $art, 'octane:frankenphp', "--caddyfile=$SERVER/Caddyfile", '--host=127.0.0.1', "--port=$port", "--workers=$workers", '--max-requests=1000', '--admin-port=' . ((int)($ENV['VPN_ADMIN_PORT'] ?? 2029) ?: 2029)], 'main' => true];
+}
+// vpn:tick tự chạy vpnTick() trực tiếp trong CLI nếu không gọi được HTTP server → chạy được cả khi không có Octane
+$jobs['tick'] = ['cmd' => [...$php, $art, 'vpn:tick', "--url=$tickUrl", '--parent=' . getmypid()], 'delay' => 3];
 // 2.0: hàng đợi Redis → chạy Horizon; hàng đợi CSDL (SQLite/MySQL) → chạy queue:work để Laravel Job xử lý nền tự động
 // 2.0.6: WebSocket cho Xboard-Node (đồng bộ tức thì) — tắt hẳn bằng VPN_WS=off; bật/tắt cho node trong Cài đặt Proxy
 if (strtolower($ENV['VPN_WS'] ?? '') !== 'off') $jobs['ws'] = ['cmd' => [...$php, $art, 'ws-server', 'start', '--port=' . (int)($ENV['VPN_WS_PORT'] ?? 8112)], 'delay' => 3];
@@ -66,9 +72,11 @@ if (function_exists('pcntl_async_signals')) {
     foreach ([SIGTERM, SIGINT, SIGHUP] as $s) pcntl_signal($s, function () use (&$quit) { $quit = true; });
 }
 
-$say('Levals VPN: ' . implode(', ', array_keys($jobs)));
-$start('octane');
-foreach ($jobs as $n => $j) if ($n !== 'octane') $next[$n] = time() + ($j['delay'] ?? 2);
+$say('Levals VPN (' . $httpMode . '): ' . implode(', ', array_keys($jobs)));
+foreach ($jobs as $n => $j) {
+    if (!empty($j['main'])) $start($n);           // octane: chạy ngay, là tiến trình trụ
+    else $next[$n] = time() + ($j['delay'] ?? 2); // còn lại: chạy sau delay (ở chế độ fpm thì mọi job đều vào đây)
+}
 $lastTrim = 0;
 while (!$quit) {
     if (time() - $lastTrim >= 60) {
@@ -83,7 +91,7 @@ while (!$quit) {
             $st = proc_get_status($procs[$n]);
             if ($st['running']) continue;
             proc_close($procs[$n]); unset($procs[$n]);
-            if (!empty($j['main'])) { $say("✖ octane đã dừng (mã {$st['exitcode']}) — dừng cả nhóm để Supervisor khởi động lại"); $quit = true; break; }
+            if (!empty($j['main'])) { $say("✖ $n đã dừng (mã {$st['exitcode']}) — dừng cả nhóm để Supervisor khởi động lại"); $quit = true; break; }
             $say("↻ $n dừng (mã {$st['exitcode']}), chạy lại sau " . ($j['wait'] ?? 5) . 's');
             $next[$n] = time() + ($j['wait'] ?? 5);
         } elseif (isset($next[$n]) && time() >= $next[$n]) {

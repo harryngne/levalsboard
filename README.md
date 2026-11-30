@@ -304,6 +304,8 @@ docker logs levalsboard-app | head -n 40
    - **SSL → Let's Encrypt**: Apply & enable **Force HTTPS**.
    - **Conf**: Paste the contents of [`deploy/nginx-vpn.conf`](deploy/nginx-vpn.conf) inside `server { ... }` right below `#SSL-END`, then **Save**.
 
+> **Optional — run on plain php-fpm (Octane is optional, like Xboard):** FrankenPHP/Octane is only the HTTP layer; the WebSocket, scheduler and queue run as separate processes. To run without FrankenPHP: install **PHP 8.2+/8.4 + the extensions above (with OPcache)**, set **`VPN_HTTP=fpm`** in `.env`, give the site a real PHP version (not "Static"), paste [`deploy/nginx-vpn-fpm.conf`](deploy/nginx-vpn-fpm.conf) and fix its `fastcgi_pass`, and change the Supervisor command to `php /www/wwwroot/levalsboard/server/vpn.php`. In this mode `vpn.php` runs no Octane — it only supervises `vpn:ws` + `vpn:tick` + Horizon/queue, while nginx + php-fpm serve `public/`. FrankenPHP stays the faster default.
+
 ---
 
 ### 3️⃣ 1Panel (Docker Compose + OpenResty Reverse Proxy)

@@ -305,6 +305,8 @@ docker logs levalsboard-app | head -n 40
    - **SSL → Let's Encrypt**: Xin chứng chỉ và bật **Force HTTPS**.
    - **Conf**: Dán toàn bộ nội dung [`deploy/nginx-vpn.conf`](deploy/nginx-vpn.conf) vào bên trong `server { ... }`, ngay dưới dòng `#SSL-END` → bấm **Save**.
 
+> **Tuỳ chọn — chạy bằng php-fpm thuần (Octane là tuỳ chọn, giống Xboard):** FrankenPHP/Octane chỉ là tầng HTTP; WebSocket, scheduler và queue chạy tiến trình riêng. Để chạy không cần FrankenPHP: cài **PHP 8.2+/8.4 + các extension ở trên (bật OPcache)**, đặt **`VPN_HTTP=fpm`** trong `.env`, chọn phiên bản PHP cho site (không để "Static"), dán [`deploy/nginx-vpn-fpm.conf`](deploy/nginx-vpn-fpm.conf) và sửa `fastcgi_pass`, rồi đổi lệnh Supervisor thành `php /www/wwwroot/levalsboard/server/vpn.php`. Khi đó `vpn.php` không chạy Octane — chỉ giám sát `vpn:ws` + `vpn:tick` + Horizon/queue, còn nginx + php-fpm phục vụ `public/`. FrankenPHP vẫn là mặc định nhanh hơn.
+
 ---
 
 ### 3️⃣ Triển khai trên 1Panel (Container Compose + OpenResty)
