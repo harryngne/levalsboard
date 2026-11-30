@@ -1,0 +1,1 @@
+export{n as swalConfirm}from"./swal-BORvymf2m.js";

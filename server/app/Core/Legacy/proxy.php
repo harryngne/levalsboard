@@ -754,8 +754,8 @@ function pxClash(array $n): ?array {
             if ((int)$ps['tls']) { $a['tls'] = true; $a['skip-cert-verify'] = (bool)pxGet($ps, 'tls_settings.allow_insecure'); if ($s = pxGet($ps, 'tls_settings.server_name')) $a['servername'] = $s; }
             if ($fp) $a['client-fingerprint'] = $fp; $mux($a); $net($a); return $a;
         case 'vless':
-            $a = $b + ['type' => 'vless', 'uuid' => $pw, 'udp' => true, 'tls' => false, 'encryption' => pxGet($ps, 'encryption.enabled') ? (pxGet($ps, 'encryption.encryption') ?: 'none') : 'none'];
-            if ($f = pxFlow($ps)) $a['flow'] = $f;
+            $a = $b + ['type' => 'vless', 'uuid' => $pw, 'udp' => true, 'packet-encoding' => 'xudp', 'tls' => false, 'encryption' => pxGet($ps, 'encryption.enabled') ? (pxGet($ps, 'encryption.encryption') ?: 'none') : 'none'];
+            if ($f = pxFlow($ps)) $a['flow'] = $f;   // Vision bắt buộc UDP qua XUDP (packet-encoding=xudp) — thiếu thì Mihomo gửi UoT thường, node từ chối → mất UDP
             if ((int)$ps['tls'] === 1) { $a['tls'] = true; $a['skip-cert-verify'] = (bool)pxGet($ps, 'tls_settings.allow_insecure'); if ($s = pxGet($ps, 'tls_settings.server_name')) $a['servername'] = $s; }
             if ((int)$ps['tls'] === 2) { $a['tls'] = true; $a['servername'] = pxGet($ps, 'reality_settings.server_name'); $a['reality-opts'] = ['public-key' => pxGet($ps, 'reality_settings.public_key'), 'short-id' => (string)pxGet($ps, 'reality_settings.short_id', '')]; }
             if ((int)$ps['tls'] && $fp) $a['client-fingerprint'] = $fp; $net($a); $mux($a); return $a;

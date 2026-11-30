@@ -403,6 +403,7 @@ class ClashMeta extends AbstractProtocol
             'alterId' => 0,
             'cipher' => 'auto',
             'udp' => true,
+            'packet-encoding' => 'xudp',   // Vision yêu cầu UDP qua XUDP; thiếu thì Mihomo gửi UoT thường → node từ chối UDP
             'flow' => data_get($protocol_settings, 'flow'),
             'encryption' => match (data_get($protocol_settings, 'encryption.enabled')) {
                 true => data_get($protocol_settings, 'encryption.encryption', 'none'),
