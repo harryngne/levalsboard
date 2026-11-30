@@ -23,6 +23,7 @@ Route::match(['GET', 'POST'], '/api/v2/server/{what}', $pxNode)->where('what', '
 // 11.12: webhook thanh toán (SePay / Casso / Stripe / NOWPayments) + bot Telegram của cổng khách — tự xác thực bằng khoá / chữ ký riêng
 Route::match(['GET', 'POST'], '/api/pt/hook/{gw}', fn(Request $r, string $gw) => app(ApiController::class)->op($r, 'pt_hook', ['gw' => $gw]))->where('gw', '[a-z0-9]+')->withoutMiddleware(ValidateCsrfToken::class);
 Route::get('/api/pt/paypal/return', fn(Request $r) => app(ApiController::class)->op($r, 'pt_paypal_return'));
+Route::match(['GET', 'POST'], '/api/pt/nganluong/return', fn(Request $r) => app(ApiController::class)->op($r, 'pt_nganluong_return'))->withoutMiddleware(ValidateCsrfToken::class);
 // 2.5.0: đăng nhập OAuth — chuyển sang nhà cung cấp / nhận callback (ở tên miền cổng khách; ptOauthOrigin)
 Route::get('/oauth/{type}', fn(Request $r, string $type) => app(ApiController::class)->op($r, 'pt_oauth_go', ['type' => $type]))->where('type', '[a-z]{3,12}');
 Route::get('/oauth/{type}/callback', fn(Request $r, string $type) => app(ApiController::class)->op($r, 'pt_oauth_cb', ['type' => $type]))->where('type', '[a-z]{3,12}');

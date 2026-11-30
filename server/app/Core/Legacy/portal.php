@@ -14,7 +14,7 @@ declare(strict_types=1);
 
 const PT_PERIODS = ['month' => 1, 'quarter' => 3, 'half_year' => 6, 'year' => 12, 'two_year' => 24, 'three_year' => 36, 'onetime' => 0];
 const PT_DEC = ['VND' => 0, 'JPY' => 0, 'KRW' => 0, 'IDR' => 0, 'USD' => 2, 'EUR' => 2, 'GBP' => 2, 'CNY' => 2, 'THB' => 2, 'SGD' => 2];
-const PT_SECRETS = ['pt_captcha_secret', 'pt_tg_token', 'pt_smtp_pass', 'pt_mail_key', 'pt_mail_secret', 'pt_jp_key', 'pt_jp_privkey', 'pt_ai_key', 'pt_ai_secret', 'pt_discord_webhook', 'pt_slack_webhook', 'pt_discord_bot', 'pt_slack_bot', 'pt_oa_discord_secret', 'pt_sepay_key', 'pt_casso_token', 'pt_pay2s_token', 'pt_np_key', 'pt_np_ipn', 'pt_stripe_sk', 'pt_stripe_whsec', 'pt_epay_key', 'pt_cb_key', 'pt_cb_secret', 'pt_pp_secret', 'pt_btcpay_key', 'pt_btcpay_whsec', 'pt_cp_ipn', 'pt_payos_key', 'pt_payos_checksum', 'pt_zalopay_key1', 'pt_zalopay_key2', 'pt_momo_accesskey', 'pt_momo_secretkey', 'pt_oa_facebook_secret', 'pt_oa_twitter_secret', 'pt_oa_linkedin_secret', 'pt_oa_github_secret', 'pt_oa_gitlab_secret', 'pt_oa_bitbucket_secret', 'pt_oa_slack_secret'];
+const PT_SECRETS = ['pt_captcha_secret', 'pt_tg_token', 'pt_smtp_pass', 'pt_mail_key', 'pt_mail_secret', 'pt_jp_key', 'pt_jp_privkey', 'pt_ai_key', 'pt_ai_secret', 'pt_discord_webhook', 'pt_slack_webhook', 'pt_discord_bot', 'pt_slack_bot', 'pt_oa_discord_secret', 'pt_sepay_key', 'pt_casso_token', 'pt_pay2s_token', 'pt_np_key', 'pt_np_ipn', 'pt_stripe_sk', 'pt_stripe_whsec', 'pt_epay_key', 'pt_cb_key', 'pt_cb_secret', 'pt_pp_secret', 'pt_btcpay_key', 'pt_btcpay_whsec', 'pt_cp_ipn', 'pt_payos_key', 'pt_payos_checksum', 'pt_zalopay_key1', 'pt_zalopay_key2', 'pt_momo_accesskey', 'pt_momo_secretkey', 'pt_nl_pass', 'pt_oa_facebook_secret', 'pt_oa_twitter_secret', 'pt_oa_linkedin_secret', 'pt_oa_github_secret', 'pt_oa_gitlab_secret', 'pt_oa_bitbucket_secret', 'pt_oa_slack_secret'];
 const PT_SETTINGS = [
     'pt_on' => '1', 'pt_path' => 'portal', 'pt_host' => '', 'pt_title' => '', 'pt_currency' => 'VND', 'pt_tos' => '',
     'pt_reg_open' => '1', 'pt_email_verify' => '0', 'pt_email_whitelist' => '', 'pt_invite_force' => '0', 'pt_invite_max' => '5',
@@ -48,6 +48,7 @@ const PT_SETTINGS = [
     'pt_pay_payos' => '0', 'pt_payos_client' => '', 'pt_payos_key' => '', 'pt_payos_checksum' => '',   // 11.34: payOS (Casso)
     'pt_pay_zalopay' => '0', 'pt_zalopay_appid' => '', 'pt_zalopay_key1' => '', 'pt_zalopay_key2' => '', 'pt_zalopay_env' => 'prod',   // ZaloPay (VND): tạo đơn → order_url, callback HMAC key2
     'pt_pay_momo' => '0', 'pt_momo_partner' => '', 'pt_momo_accesskey' => '', 'pt_momo_secretkey' => '', 'pt_momo_env' => 'prod',   // MoMo (VND): captureWallet → payUrl, IPN HMAC secretKey
+    'pt_pay_nganluong' => '0', 'pt_nl_merchant' => '', 'pt_nl_pass' => '', 'pt_nl_email' => '', 'pt_nl_env' => 'prod',   // Ngân Lượng (VND): SetExpressCheckout v3.1 → checkout_url, xác minh GetTransactionDetail
     'pt_ticket_autoclose' => '24',
     // 11.35: đơn chưa thanh toán tự huỷ sau N phút như Xboard (check:order mỗi phút, 120 phút; 0 = tắt) · đơn khách đã báo "đã thanh toán" chờ thêm N giờ
     'pt_order_timeout' => '120', 'pt_order_report_wait' => '48',
@@ -726,6 +727,7 @@ function ptMethods(): array {
         ptCfg('pt_pay_payos') === '1' && ptCur() === 'VND' && ptCfg('pt_payos_client') !== '' && ptCfg('pt_payos_key') !== '' && ptCfg('pt_payos_checksum') !== '' ? 'payos' : null,
         ptCfg('pt_pay_zalopay') === '1' && ptCur() === 'VND' && ptCfg('pt_zalopay_appid') !== '' && ptCfg('pt_zalopay_key1') !== '' && ptCfg('pt_zalopay_key2') !== '' ? 'zalopay' : null,
         ptCfg('pt_pay_momo') === '1' && ptCur() === 'VND' && ptCfg('pt_momo_partner') !== '' && ptCfg('pt_momo_accesskey') !== '' && ptCfg('pt_momo_secretkey') !== '' ? 'momo' : null,
+        ptCfg('pt_pay_nganluong') === '1' && ptCur() === 'VND' && ptCfg('pt_nl_merchant') !== '' && ptCfg('pt_nl_pass') !== '' && ptCfg('pt_nl_email') !== '' ? 'nganluong' : null,
     ]));
     if (function_exists('plugin_filter')) {
         $ext = plugin_filter('available_payment_methods', []);
@@ -794,7 +796,7 @@ function ptTopupCreate(array $a, int $amount, string $method, ?array $then): arr
             ['Content-Type: application/json', 'x-api-key: ' . ptCfg('pt_np_key')], 15);
         if ($st >= 300 || empty($j['invoice_url'])) { error_log('[vpn] nowpayments ' . $st . ' ' . mb_substr($raw, 0, 300)); db()->prepare("UPDATE pt_topups SET status = 'failed' WHERE id = ?")->execute([$id]); fail('Không tạo được hoá đơn crypto (' . ($j['message'] ?? $st) . ').', 502); }
         $url = (string)$j['invoice_url']; $ext = (string)($j['id'] ?? '');
-    } elseif (in_array($method, ['epay', 'coinbase', 'paypal', 'btcpay', 'coinpay', 'payos', 'jangopay', 'zalopay', 'momo'], true)) {
+    } elseif (in_array($method, ['epay', 'coinbase', 'paypal', 'btcpay', 'coinpay', 'payos', 'jangopay', 'zalopay', 'momo', 'nganluong'], true)) {
         $row = db()->query('SELECT * FROM pt_topups WHERE id = ' . $id)->fetch();
         try { [$url, $ext] = ptGatewayCreate($method, $row, lstr('sub', 16)); }
         catch (\App\Core\ApiResponse $e) { db()->prepare("UPDATE pt_topups SET status = 'failed' WHERE id = ?")->execute([$id]); throw $e; }
@@ -1535,12 +1537,13 @@ function ptGoogleCheck(string $cred): array {
 }
 
 function portalRoute(string $action): void {
-    if (!in_array($action, ['pt_bootstrap', 'pt_me', 'pt_hook', 'pt_tg', 'lic_tg', 'pt_paypal_return'], true) && !ptOn()) fail('Cổng khách hàng đang tắt.', 404);
+    if (!in_array($action, ['pt_bootstrap', 'pt_me', 'pt_hook', 'pt_tg', 'lic_tg', 'pt_paypal_return', 'pt_nganluong_return'], true) && !ptOn()) fail('Cổng khách hàng đang tắt.', 404);
     if (str_starts_with($action, 'pt_staff_')) ptStaffRoute($action);
     if (str_starts_with($action, 'pt_shop')) ptShopRoute($action);   // 11.29
     if (in_array($action, ['pt_order_list', 'pt_topup_report'], true)) ptOrdersRoute($action);   // 11.30
     switch ($action) {
     case 'pt_paypal_return': ptPaypalReturn();
+    case 'pt_nganluong_return': ptNganluongReturn();
     // 2.5.0: OAuth (portal_oauth.php) — /oauth/{type} và /oauth/{type}/callback là trang chuyển hướng; còn lại trả JSON
     case 'pt_oauth_go': ptOauthStart((string)($_GET['type'] ?? ''));
     case 'pt_oauth_cb': ptOauthCallbackRun((string)($_GET['type'] ?? ''));

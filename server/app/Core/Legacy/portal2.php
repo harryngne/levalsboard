@@ -791,6 +791,17 @@ function ptGatewayCreate(string $method, array $t, string $sub): array {
             [$st, $raw, $j] = ptHttp($base, 'POST', json_encode($p, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), ['Content-Type: application/json'], 15);
             if ($st >= 300 || (int)($j['resultCode'] ?? -1) !== 0 || empty($j['payUrl'])) { error_log('[vpn] momo ' . $st . ' ' . mb_substr((string)$raw, 0, 300)); fail('Không tạo được đơn MoMo (' . ($j['message'] ?? $st) . ').', 502); }
             return [(string)$j['payUrl'], $orderId];
+        case 'nganluong':   // Ngân Lượng v3.1: SetExpressCheckout → checkout_url (XML); xác minh qua GetTransactionDetail khi khách quay về
+            $amt = (int)round((int)$t['amount'] / (10 ** PT_DEC[ptCur()]));
+            $acc = ptAcc((int)$t['account_id']) ?: []; $email = (string)($acc['email'] ?? '');
+            $p = ['merchant_id' => ptCfg('pt_nl_merchant'), 'merchant_password' => md5(ptCfg('pt_nl_pass')), 'version' => '3.1', 'function' => 'SetExpressCheckout',
+                'receiver_email' => ptCfg('pt_nl_email'), 'cur_code' => 'vnd', 'lang_code' => 'vi', 'order_code' => $t['code'], 'total_amount' => $amt,
+                'order_description' => 'Nap vi ' . ptTitle() . ' ' . $t['code'], 'return_url' => rtrim(vpnSafeOrigin(ptHost()), '/') . '/api/pt/nganluong/return', 'cancel_url' => ptUrl('wallet'),
+                'buyer_email' => $email !== '' ? $email : ('no-reply@' . ptHost()), 'buyer_fullname' => $email !== '' ? explode('@', $email)[0] : 'Khach hang', 'buyer_mobile' => '0900000000'];
+            [$st, $raw] = ptHttp(ptNlBase(), 'POST', http_build_query($p), ['Content-Type: application/x-www-form-urlencoded'], 20);
+            $xml = @simplexml_load_string((string)$raw);
+            if ($st >= 300 || !$xml || (string)$xml->error_code !== '00' || (string)$xml->checkout_url === '') { error_log('[vpn] nganluong ' . $st . ' ' . mb_substr((string)$raw, 0, 300)); fail('Không tạo được đơn Ngân Lượng (' . ($xml ? (string)$xml->error_code : $st) . ').', 502); }
+            return [(string)$xml->checkout_url, (string)$xml->token];
         case 'jangopay':   // 2.7.0
             return ptJpCreate($t);
         case 'coinpay':   // 11.28: CoinPayments (_pay_simple) — chuyển khách sang trang của CoinPayments, xác nhận qua IPN
@@ -800,6 +811,31 @@ function ptGatewayCreate(string $method, array $t, string $sub): array {
                 'cancel_url' => ptUrl('wallet'), 'ipn_url' => ptHookUrl('coinpay')]), null];
     }
     fail('Phương thức không hỗ trợ.');
+}
+/** Endpoint API Ngân Lượng theo môi trường (sandbox hay thật) */
+function ptNlBase(): string {
+    return ptCfg('pt_nl_env') === 'sandbox'
+        ? 'https://sandbox.nganluong.vn:8088/nl35/checkout.api.nganluong.post.php'
+        : 'https://www.nganluong.vn/checkout.api.nganluong.post.php';
+}
+/** Ngân Lượng trả khách về: hỏi lại GetTransactionDetail (không tin dữ liệu URL), đủ tiền + đúng mã thì cộng ví */
+function ptNganluongReturn(): never {
+    $token = preg_replace('/[^A-Za-z0-9]/', '', (string)($_GET['token'] ?? $_POST['token'] ?? ''));
+    $go = fn(string $h) => throw new \App\Core\ApiResponse(new \Illuminate\Http\RedirectResponse(ptUrl($h)));
+    if ($token === '') $go('wallet');
+    $s = db()->prepare("SELECT * FROM pt_topups WHERE ext_id = ? AND method = 'nganluong'"); $s->execute([$token]); $t = $s->fetch();
+    if (!$t) $go('wallet');
+    if ($t['status'] === 'pending') {
+        $p = ['merchant_id' => ptCfg('pt_nl_merchant'), 'merchant_password' => md5(ptCfg('pt_nl_pass')), 'version' => '3.1', 'function' => 'GetTransactionDetail', 'token' => $token];
+        [$st, $raw] = ptHttp(ptNlBase(), 'POST', http_build_query($p), ['Content-Type: application/x-www-form-urlencoded'], 20);
+        $xml = @simplexml_load_string((string)$raw);
+        if ($xml && (string)$xml->error_code === '00' && (string)$xml->transaction_status === '00'
+            && (string)$xml->order_code === $t['code'] && (int)$xml->total_amount >= (int)round((int)$t['amount'] / (10 ** PT_DEC[ptCur()]))) {
+            try { db()->prepare('INSERT INTO pt_paylog (gw, ext_id, code, amount, topup_id, created_at) VALUES (?,?,?,?,?,?)')->execute(['nganluong', mb_substr((string)($xml->transaction_id ?? $token), 0, 160), $t['code'], (int)$t['amount'], $t['id'], lnow()]); ptTopupPaid($t, (int)$t['amount'], 'nganluong'); }
+            catch (PDOException $e) {}
+        } else error_log('[vpn] nganluong verify ' . $st . ' ' . mb_substr((string)$raw, 0, 300));
+    }
+    $go('wallet?paid=' . $t['code']);
 }
 /** PayPal trả khách về: chụp (capture) đơn, kiểm tra mã nạp rồi cộng tiền, chuyển về ví */
 function ptPaypalReturn(): never {
