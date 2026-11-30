@@ -765,6 +765,32 @@ function ptGatewayCreate(string $method, array $t, string $sub): array {
                 ['Content-Type: application/json', 'x-client-id: ' . ptCfg('pt_payos_client'), 'x-api-key: ' . ptCfg('pt_payos_key')], 15);
             if ($st >= 300 || (string)($j['code'] ?? '') !== '00' || empty($j['data']['checkoutUrl'])) { error_log('[vpn] payos ' . $st . ' ' . mb_substr((string)$raw, 0, 300)); fail('Không tạo được link payOS (' . ($j['desc'] ?? $st) . ').', 502); }
             return [(string)$j['data']['checkoutUrl'], (string)$order];
+        case 'zalopay':   // ZaloPay v2: tạo đơn → order_url; mac = HMAC-SHA256(key1, app_id|app_trans_id|app_user|amount|app_time|embed_data|item)
+            $amt = (int)round((int)$t['amount'] / (10 ** PT_DEC[ptCur()]));
+            $appid = ptCfg('pt_zalopay_appid'); $key1 = ptCfg('pt_zalopay_key1');
+            $base = ptCfg('pt_zalopay_env') === 'sandbox' ? 'https://sb-openapi.zalopay.vn/v2/create' : 'https://openapi.zalopay.vn/v2/create';
+            $appTime = (int)round(microtime(true) * 1000);
+            $appTransId = gmdate('ymd', time() + 7 * 3600) . '_' . $t['code'];   // yymmdd_<mã> (giờ VN), duy nhất trong ngày
+            $embed = json_encode(['redirecturl' => ptUrl('wallet?paid=' . $t['code'])], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            $item = '[]';
+            $p = ['app_id' => (int)$appid, 'app_trans_id' => $appTransId, 'app_user' => $t['code'], 'app_time' => $appTime, 'amount' => $amt,
+                'item' => $item, 'embed_data' => $embed, 'bank_code' => '', 'description' => 'Nap vi ' . ptTitle() . ' ' . $t['code'], 'callback_url' => ptHookUrl('zalopay')];
+            $p['mac'] = hash_hmac('sha256', $appid . '|' . $appTransId . '|' . $t['code'] . '|' . $amt . '|' . $appTime . '|' . $embed . '|' . $item, $key1);
+            [$st, $raw, $j] = ptHttp($base, 'POST', http_build_query($p), ['Content-Type: application/x-www-form-urlencoded'], 15);
+            if ($st >= 300 || (int)($j['return_code'] ?? 0) !== 1 || empty($j['order_url'])) { error_log('[vpn] zalopay ' . $st . ' ' . mb_substr((string)$raw, 0, 300)); fail('Không tạo được đơn ZaloPay (' . ($j['sub_return_message'] ?? $j['return_message'] ?? $st) . ').', 502); }
+            return [(string)$j['order_url'], $appTransId];
+        case 'momo':   // MoMo captureWallet: tạo đơn → payUrl; chữ ký HMAC-SHA256(secretKey) chuỗi khoá a→z
+            $amt = (int)round((int)$t['amount'] / (10 ** PT_DEC[ptCur()]));
+            $partner = ptCfg('pt_momo_partner'); $akey = ptCfg('pt_momo_accesskey'); $skey = ptCfg('pt_momo_secretkey');
+            $base = ptCfg('pt_momo_env') === 'sandbox' ? 'https://test-payment.momo.vn/v2/gateway/api/create' : 'https://payment.momo.vn/v2/gateway/api/create';
+            $orderId = $t['code']; $requestId = $t['code'] . '-' . (int)round(microtime(true) * 1000);
+            $orderInfo = 'Nap vi ' . ptTitle() . ' ' . $t['code']; $redirect = ptUrl('wallet?paid=' . $t['code']); $ipn = ptHookUrl('momo'); $extra = ''; $reqType = 'captureWallet';
+            $sig = hash_hmac('sha256', 'accessKey=' . $akey . '&amount=' . $amt . '&extraData=' . $extra . '&ipnUrl=' . $ipn . '&orderId=' . $orderId . '&orderInfo=' . $orderInfo . '&partnerCode=' . $partner . '&redirectUrl=' . $redirect . '&requestId=' . $requestId . '&requestType=' . $reqType, $skey);
+            $p = ['partnerCode' => $partner, 'requestId' => $requestId, 'amount' => $amt, 'orderId' => $orderId, 'orderInfo' => $orderInfo, 'redirectUrl' => $redirect,
+                'ipnUrl' => $ipn, 'requestType' => $reqType, 'extraData' => $extra, 'lang' => 'vi', 'signature' => $sig];
+            [$st, $raw, $j] = ptHttp($base, 'POST', json_encode($p, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), ['Content-Type: application/json'], 15);
+            if ($st >= 300 || (int)($j['resultCode'] ?? -1) !== 0 || empty($j['payUrl'])) { error_log('[vpn] momo ' . $st . ' ' . mb_substr((string)$raw, 0, 300)); fail('Không tạo được đơn MoMo (' . ($j['message'] ?? $st) . ').', 502); }
+            return [(string)$j['payUrl'], $orderId];
         case 'jangopay':   // 2.7.0
             return ptJpCreate($t);
         case 'coinpay':   // 11.28: CoinPayments (_pay_simple) — chuyển khách sang trang của CoinPayments, xác nhận qua IPN

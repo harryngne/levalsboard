@@ -14,7 +14,7 @@ declare(strict_types=1);
 
 const PT_PERIODS = ['month' => 1, 'quarter' => 3, 'half_year' => 6, 'year' => 12, 'two_year' => 24, 'three_year' => 36, 'onetime' => 0];
 const PT_DEC = ['VND' => 0, 'JPY' => 0, 'KRW' => 0, 'IDR' => 0, 'USD' => 2, 'EUR' => 2, 'GBP' => 2, 'CNY' => 2, 'THB' => 2, 'SGD' => 2];
-const PT_SECRETS = ['pt_captcha_secret', 'pt_tg_token', 'pt_smtp_pass', 'pt_mail_key', 'pt_mail_secret', 'pt_jp_key', 'pt_jp_privkey', 'pt_ai_key', 'pt_ai_secret', 'pt_discord_webhook', 'pt_slack_webhook', 'pt_discord_bot', 'pt_slack_bot', 'pt_oa_discord_secret', 'pt_sepay_key', 'pt_casso_token', 'pt_pay2s_token', 'pt_np_key', 'pt_np_ipn', 'pt_stripe_sk', 'pt_stripe_whsec', 'pt_epay_key', 'pt_cb_key', 'pt_cb_secret', 'pt_pp_secret', 'pt_btcpay_key', 'pt_btcpay_whsec', 'pt_cp_ipn', 'pt_payos_key', 'pt_payos_checksum', 'pt_oa_facebook_secret', 'pt_oa_twitter_secret', 'pt_oa_linkedin_secret', 'pt_oa_github_secret', 'pt_oa_gitlab_secret', 'pt_oa_bitbucket_secret', 'pt_oa_slack_secret'];
+const PT_SECRETS = ['pt_captcha_secret', 'pt_tg_token', 'pt_smtp_pass', 'pt_mail_key', 'pt_mail_secret', 'pt_jp_key', 'pt_jp_privkey', 'pt_ai_key', 'pt_ai_secret', 'pt_discord_webhook', 'pt_slack_webhook', 'pt_discord_bot', 'pt_slack_bot', 'pt_oa_discord_secret', 'pt_sepay_key', 'pt_casso_token', 'pt_pay2s_token', 'pt_np_key', 'pt_np_ipn', 'pt_stripe_sk', 'pt_stripe_whsec', 'pt_epay_key', 'pt_cb_key', 'pt_cb_secret', 'pt_pp_secret', 'pt_btcpay_key', 'pt_btcpay_whsec', 'pt_cp_ipn', 'pt_payos_key', 'pt_payos_checksum', 'pt_zalopay_key1', 'pt_zalopay_key2', 'pt_momo_accesskey', 'pt_momo_secretkey', 'pt_oa_facebook_secret', 'pt_oa_twitter_secret', 'pt_oa_linkedin_secret', 'pt_oa_github_secret', 'pt_oa_gitlab_secret', 'pt_oa_bitbucket_secret', 'pt_oa_slack_secret'];
 const PT_SETTINGS = [
     'pt_on' => '1', 'pt_path' => 'portal', 'pt_host' => '', 'pt_title' => '', 'pt_currency' => 'VND', 'pt_tos' => '',
     'pt_reg_open' => '1', 'pt_email_verify' => '0', 'pt_email_whitelist' => '', 'pt_invite_force' => '0', 'pt_invite_max' => '5',
@@ -46,6 +46,8 @@ const PT_SETTINGS = [
     'pt_pay_btcpay' => '0', 'pt_btcpay_url' => '', 'pt_btcpay_store' => '', 'pt_btcpay_key' => '', 'pt_btcpay_whsec' => '',
     'pt_pay_coinpay' => '0', 'pt_cp_merchant' => '', 'pt_cp_ipn' => '',
     'pt_pay_payos' => '0', 'pt_payos_client' => '', 'pt_payos_key' => '', 'pt_payos_checksum' => '',   // 11.34: payOS (Casso)
+    'pt_pay_zalopay' => '0', 'pt_zalopay_appid' => '', 'pt_zalopay_key1' => '', 'pt_zalopay_key2' => '', 'pt_zalopay_env' => 'prod',   // ZaloPay (VND): tạo đơn → order_url, callback HMAC key2
+    'pt_pay_momo' => '0', 'pt_momo_partner' => '', 'pt_momo_accesskey' => '', 'pt_momo_secretkey' => '', 'pt_momo_env' => 'prod',   // MoMo (VND): captureWallet → payUrl, IPN HMAC secretKey
     'pt_ticket_autoclose' => '24',
     // 11.35: đơn chưa thanh toán tự huỷ sau N phút như Xboard (check:order mỗi phút, 120 phút; 0 = tắt) · đơn khách đã báo "đã thanh toán" chờ thêm N giờ
     'pt_order_timeout' => '120', 'pt_order_report_wait' => '48',
@@ -722,6 +724,8 @@ function ptMethods(): array {
         ptCfg('pt_pay_coinpay') === '1' && ptCfg('pt_cp_merchant') !== '' && ptCfg('pt_cp_ipn') !== '' ? 'coinpay' : null,
         ptJpOn() ? 'jangopay' : null,   // 2.7.0
         ptCfg('pt_pay_payos') === '1' && ptCur() === 'VND' && ptCfg('pt_payos_client') !== '' && ptCfg('pt_payos_key') !== '' && ptCfg('pt_payos_checksum') !== '' ? 'payos' : null,
+        ptCfg('pt_pay_zalopay') === '1' && ptCur() === 'VND' && ptCfg('pt_zalopay_appid') !== '' && ptCfg('pt_zalopay_key1') !== '' && ptCfg('pt_zalopay_key2') !== '' ? 'zalopay' : null,
+        ptCfg('pt_pay_momo') === '1' && ptCur() === 'VND' && ptCfg('pt_momo_partner') !== '' && ptCfg('pt_momo_accesskey') !== '' && ptCfg('pt_momo_secretkey') !== '' ? 'momo' : null,
     ]));
     if (function_exists('plugin_filter')) {
         $ext = plugin_filter('available_payment_methods', []);
@@ -790,7 +794,7 @@ function ptTopupCreate(array $a, int $amount, string $method, ?array $then): arr
             ['Content-Type: application/json', 'x-api-key: ' . ptCfg('pt_np_key')], 15);
         if ($st >= 300 || empty($j['invoice_url'])) { error_log('[vpn] nowpayments ' . $st . ' ' . mb_substr($raw, 0, 300)); db()->prepare("UPDATE pt_topups SET status = 'failed' WHERE id = ?")->execute([$id]); fail('Không tạo được hoá đơn crypto (' . ($j['message'] ?? $st) . ').', 502); }
         $url = (string)$j['invoice_url']; $ext = (string)($j['id'] ?? '');
-    } elseif (in_array($method, ['epay', 'coinbase', 'paypal', 'btcpay', 'coinpay', 'payos', 'jangopay'], true)) {
+    } elseif (in_array($method, ['epay', 'coinbase', 'paypal', 'btcpay', 'coinpay', 'payos', 'jangopay', 'zalopay', 'momo'], true)) {
         $row = db()->query('SELECT * FROM pt_topups WHERE id = ' . $id)->fetch();
         try { [$url, $ext] = ptGatewayCreate($method, $row, lstr('sub', 16)); }
         catch (\App\Core\ApiResponse $e) { db()->prepare("UPDATE pt_topups SET status = 'failed' WHERE id = ?")->execute([$id]); throw $e; }
@@ -872,7 +876,7 @@ function ptTopupPaid(array $t, int $paid, string $by): bool {
     }
     return true;
 }
-const PT_HOOK_GWS = ['sepay', 'casso', 'pay2s', 'stripe', 'nowpayments', 'epay', 'coinbase', 'btcpay', 'payos', 'coinpay', 'jangopay'];
+const PT_HOOK_GWS = ['sepay', 'casso', 'pay2s', 'stripe', 'nowpayments', 'epay', 'coinbase', 'btcpay', 'payos', 'coinpay', 'jangopay', 'zalopay', 'momo'];
 /** 11.37 · Ghi 1 dòng nhật ký webhook */
 function ptHookLog(string $gw, int $status, string $reason): void {
     try { db()->prepare('INSERT INTO pt_hooklog (gw, ip, method, status, reason, created_at) VALUES (?,?,?,?,?,?)')
@@ -1080,6 +1084,44 @@ function ptHook(string $gw): never {
             }
         }
         ptHookOut(['success' => true]);   // gồm cả lần gọi thử khi xác nhận webhook (orderCode 123)
+    case 'zalopay':   // ZaloPay callback: body {data, mac}; mac = HMAC-SHA256(key2, data); return_code 1 = ack
+        $key2 = ptCfg('pt_zalopay_key2');
+        if ($key2 === '' || !is_string($j['data'] ?? null) || !is_string($j['mac'] ?? null)
+            || !hash_equals(hash_hmac('sha256', $j['data'], $key2), (string)$j['mac'])) {
+            ptHookDeny($gw, 'signature', 200, ['return_code' => -1, 'return_message' => 'mac not equal']);
+        }
+        $d = json_decode((string)$j['data'], true);
+        if (is_array($d)) {
+            $s = db()->prepare("SELECT * FROM pt_topups WHERE ext_id = ? AND method = 'zalopay'"); $s->execute([(string)($d['app_trans_id'] ?? '')]); $t = $s->fetch();
+            if ($t && (int)($d['amount'] ?? 0) >= (int)round((int)$t['amount'] / (10 ** PT_DEC[ptCur()]))) {
+                try { db()->prepare('INSERT INTO pt_paylog (gw, ext_id, code, amount, topup_id, created_at) VALUES (?,?,?,?,?,?)')->execute(['zalopay', mb_substr((string)($d['zp_trans_id'] ?? ''), 0, 160), $t['code'], (int)$t['amount'], $t['id'], lnow()]); ptTopupPaid($t, (int)$t['amount'], 'zalopay'); } catch (PDOException $e) {}
+            }
+        }
+        ptHookOut(['return_code' => 1, 'return_message' => 'success']);
+    case 'momo':   // MoMo IPN: chữ ký HMAC-SHA256(secretKey) trên chuỗi khoá cố định; resultCode 0 = đã trả
+        $sec = ptCfg('pt_momo_secretkey'); $akey = ptCfg('pt_momo_accesskey');
+        if ($sec === '' || !is_string($j['signature'] ?? null)) ptHookDeny($gw, 'signature', 204, '');
+        $raw2 = 'accessKey=' . $akey
+            . '&amount=' . (string)($j['amount'] ?? '')
+            . '&extraData=' . (string)($j['extraData'] ?? '')
+            . '&message=' . (string)($j['message'] ?? '')
+            . '&orderId=' . (string)($j['orderId'] ?? '')
+            . '&orderInfo=' . (string)($j['orderInfo'] ?? '')
+            . '&orderType=' . (string)($j['orderType'] ?? '')
+            . '&partnerCode=' . (string)($j['partnerCode'] ?? '')
+            . '&payType=' . (string)($j['payType'] ?? '')
+            . '&requestId=' . (string)($j['requestId'] ?? '')
+            . '&responseTime=' . (string)($j['responseTime'] ?? '')
+            . '&resultCode=' . (string)($j['resultCode'] ?? '')
+            . '&transId=' . (string)($j['transId'] ?? '');
+        if (!hash_equals(hash_hmac('sha256', $raw2, $sec), (string)$j['signature'])) ptHookDeny($gw, 'signature', 204, '');
+        if ((int)($j['resultCode'] ?? -1) === 0) {
+            $s = db()->prepare("SELECT * FROM pt_topups WHERE ext_id = ? AND method = 'momo'"); $s->execute([(string)($j['orderId'] ?? '')]); $t = $s->fetch();
+            if ($t && (int)($j['amount'] ?? 0) >= (int)round((int)$t['amount'] / (10 ** PT_DEC[ptCur()]))) {
+                try { db()->prepare('INSERT INTO pt_paylog (gw, ext_id, code, amount, topup_id, created_at) VALUES (?,?,?,?,?,?)')->execute(['momo', mb_substr((string)($j['transId'] ?? ''), 0, 160), $t['code'], (int)$t['amount'], $t['id'], lnow()]); ptTopupPaid($t, (int)$t['amount'], 'momo'); } catch (PDOException $e) {}
+            }
+        }
+        ptHookText('', 204);
     case 'jangopay':   // 2.7.0: phong bì mã hoá RSA-OAEP + AES-GCM, xác minh lại qua API (portal_jangopay.php)
         ptJpHook($raw);
     case 'coinpay':   // 11.28: CoinPayments IPN — HMAC-SHA512 của thân yêu cầu (header HMAC) + đúng merchant + đủ tiền
@@ -2073,7 +2115,7 @@ function ptDeleteAccount(array $a): void {
 function ptAdminSettings(): array {
     $o = []; foreach (PT_SETTINGS as $k => $d) $o[$k] = in_array($k, PT_SECRETS, true) ? (ptCfg($k) !== '' ? '••••••' : '') : ptCfg($k);
     $o['_tiers'] = function_exists('ptTiers') ? ptTiers() : [];   // 2.2.0: cấp độ đang áp dụng (mặc định khi pt_tiers trống)
-    $o['_hooks'] = ['sepay' => ptHookUrl('sepay'), 'casso' => ptHookUrl('casso'), 'pay2s' => ptHookUrl('pay2s'), 'stripe' => ptHookUrl('stripe'), 'nowpayments' => ptHookUrl('nowpayments'), 'epay' => ptHookUrl('epay'), 'coinbase' => ptHookUrl('coinbase'), 'btcpay' => ptHookUrl('btcpay'), 'coinpay' => ptHookUrl('coinpay'), 'payos' => ptHookUrl('payos'), 'jangopay' => ptHookUrl('jangopay')];
+    $o['_hooks'] = ['sepay' => ptHookUrl('sepay'), 'casso' => ptHookUrl('casso'), 'pay2s' => ptHookUrl('pay2s'), 'stripe' => ptHookUrl('stripe'), 'nowpayments' => ptHookUrl('nowpayments'), 'epay' => ptHookUrl('epay'), 'coinbase' => ptHookUrl('coinbase'), 'btcpay' => ptHookUrl('btcpay'), 'coinpay' => ptHookUrl('coinpay'), 'payos' => ptHookUrl('payos'), 'zalopay' => ptHookUrl('zalopay'), 'momo' => ptHookUrl('momo'), 'jangopay' => ptHookUrl('jangopay')];
     $o['_url'] = ptBase();
     $o['_oauth'] = ptOauthAdmin();   // 2.5.0
     $o['_ai'] = ['providers' => array_map(fn($k, $d) => ['id' => $k] + $d, array_keys(ptAiProviders()), ptAiProviders()), 'on' => ptAiOn()];   // 2.6.0
