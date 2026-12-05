@@ -140,7 +140,7 @@ function vpnTick(): array {
         $ck = class_exists(\App\Utils\CacheKey::class) ? \App\Utils\CacheKey::get('SCHEDULE_LAST_CHECK_AT') : 'SCHEDULE_LAST_CHECK_AT';
         \Illuminate\Support\Facades\Cache::put($ck, time(), 300);
     } catch (Throwable $e) {}
-    $done = array_merge($done, pxOfflineCheck(), ptOrderExpire());
+    $done = array_merge($done, pxOfflineCheck(), pxFraudAutoCheck(), pxRealityRotate(), ptOrderExpire());
     try { pxUptimeRecord(); } catch (Throwable $e) { error_log('[vpn] uptime ' . $e->getMessage()); }   // 2.3.0: trang trạng thái
     try { $done = array_merge($done, ptMailQueueTick()); } catch (Throwable $e) { error_log('[vpn] mailq ' . $e->getMessage()); }   // 2.6.0
     try { $done = array_merge($done, pxDdnsTick()); } catch (Throwable $e) { error_log('[vpn] ddns ' . $e->getMessage()); }   // 2.4.0

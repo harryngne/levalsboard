@@ -44,6 +44,10 @@ class SingBox extends AbstractProtocol
                 ],
                 'protocol_settings.network' => [
                     'xhttp' => '9999.0.0'
+                ],
+                'protocol_settings.encryption.enabled' => [
+                    true => '9999.0.0',
+                    1 => '9999.0.0',
                 ]
             ],
             'vmess' => [
@@ -153,6 +157,7 @@ class SingBox extends AbstractProtocol
             }
             if (
                 $item['type'] === Server::TYPE_VLESS
+                && !data_get($protocol_settings, 'encryption.enabled')
                 && in_array(data_get($protocol_settings, 'network'), ['tcp', 'ws', 'grpc', 'http', 'quic', 'httpupgrade'])
             ) {
                 $vlessConfig = $this->buildVless($this->user['uuid'], $item);

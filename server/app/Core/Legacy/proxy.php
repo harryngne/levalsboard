@@ -47,6 +47,10 @@ function pxBlockQuic(): bool { return setting('px_block_quic', '1') === '1'; }
 /** 2.13.1 · Nhận diện lưu lượng (Traffic Sniffing: TLS SNI / HTTP Host / QUIC SNI / BitTorrent DPI) trên levals-node — mặc định bật, tắt/bật trực tiếp trên giao diện web hoặc ghi đè riêng từng node */
 function pxSniffing(): bool { return setting('px_sniffing', '1') === '1'; }
 function pxSniffRouteOnly(): bool { return setting('px_sniff_route_only', '0') === '1'; }
+/** 2.19.0 · Levals SmartEdge™ (Chống chặn SNI / DPI thông minh) & Levals Pulse™ (Kiểm toán đường ra & Mở khoá Streaming/AI) — Levals tự phát triển */
+function pxDesyncMode(): string { $m = strtolower(trim((string)setting('px_desync_mode', 'off'))); return in_array($m, ['off', 'tls-record', 'tcp-sni', 'adaptive'], true) ? $m : 'off'; }
+function pxDesyncDelay(): int { return max(0, min(50, (int)setting('px_desync_delay', '2'))); }
+function pxUnlockProbe(): bool { return setting('px_unlock_probe', '1') === '1'; }
 function pxIntervals(): array { return ['push_interval' => max(10, (int)setting('px_push', '60')), 'pull_interval' => max(10, (int)setting('px_pull', '60'))]; }
 function pxNormType(?string $t): ?string { if ($t === null || $t === '') return null; $t = strtolower($t); if (array_key_exists($t, PX_TYPE_ALIAS)) return PX_TYPE_ALIAS[$t]; return in_array($t, PX_TYPES, true) ? $t : '__bad'; }
 function pxUpsertStat(string $day, int $node, int $user, int $u, int $d): void {
@@ -59,7 +63,7 @@ function pxUpsertStat(string $day, int $node, int $user, int $u, int $d): void {
 /* ======================= Giá trị mặc định theo giao thức (như Xboard) ======================= */
 function pxDefaults(string $type): array {
     $tlsS = ['server_name' => null, 'allow_insecure' => false, 'ech' => ['enabled' => false, 'config' => null, 'query_server_name' => null, 'key' => null, 'key_path' => null, 'config_path' => null]];
-    $reality = ['server_name' => null, 'server_port' => '443', 'public_key' => null, 'private_key' => null, 'short_id' => null, 'allow_insecure' => false];
+    $reality = ['server_name' => null, 'server_port' => '443', 'public_key' => null, 'private_key' => null, 'short_id' => null, 'allow_insecure' => false, 'auto_rotate' => false, 'server_name_pool' => []];
     $mux = ['enabled' => false, 'protocol' => 'yamux', 'max_connections' => null, 'padding' => false, 'brutal' => ['enabled' => false, 'up_mbps' => null, 'down_mbps' => null]];
     $utls = ['enabled' => false, 'fingerprint' => 'chrome'];
     $adv = [
@@ -69,6 +73,9 @@ function pxDefaults(string $type): array {
         'send_through'          => '',
         'udp_fullcone'          => true,
         'sniffing_mode'         => 'auto',   // 'auto' (theo cài đặt chung) | 'on' | 'route_only' | 'off'
+        'desync_mode'           => 'auto',   // 'auto' (theo cài đặt chung) | 'off' | 'tls-record' | 'tcp-sni' | 'adaptive'
+        'desync_delay_ms'       => 2,
+        'unlock_probe'          => 'auto',   // 'auto' (theo cài đặt chung) | 'on' | 'off'
         'user_tcp_limit'        => 0,
         'user_ip_limit'         => 0,
         'dynamic_speed'         => ['enable' => false, 'traffic_mb' => 500, 'periodic_sec' => 300, 'limit_mbps' => 10, 'expire_sec' => 1800],
@@ -131,6 +138,11 @@ function pxCleanSettings(string $type, $in): array {
         $sm = array_key_exists('sniffing', $raw) ? (!empty($raw['sniffing']) ? 'on' : 'off') : 'auto';
     }
     $ps['sniffing_mode'] = $sm;
+    $dm = strtolower(trim((string)($raw['desync_mode'] ?? 'auto')));
+    $ps['desync_mode'] = in_array($dm, ['auto', 'off', 'tls-record', 'tcp-sni', 'adaptive'], true) ? $dm : 'auto';
+    $ps['desync_delay_ms'] = max(0, min(50, (int)($raw['desync_delay_ms'] ?? 2)));
+    $up = strtolower(trim((string)($raw['unlock_probe'] ?? 'auto')));
+    $ps['unlock_probe'] = in_array($up, ['auto', 'on', 'off'], true) ? $up : 'auto';
     $ps['user_tcp_limit'] = max(0, (int)($raw['user_tcp_limit'] ?? 0));
     $ps['user_ip_limit'] = max(0, (int)($raw['user_ip_limit'] ?? 0));
     $ds = is_array($raw['dynamic_speed'] ?? null) ? $raw['dynamic_speed'] : [];
@@ -145,10 +157,171 @@ function pxCleanSettings(string $type, $in): array {
 }
 
 /* ======================= Node ======================= */
-/** Flow Vision chỉ hợp lệ với VLESS trên network tcp (TLS/Reality). Transport khác (ws/grpc/httpupgrade/xhttp/h2/quic) → bỏ flow, nếu không client (Mihomo/sing-box/v2rayN) từ chối. */
+function pxHasVlessEnc(array $ps): bool {
+    if (empty(pxGet($ps, 'encryption.enabled'))) return false;
+    $e = trim((string)(pxGet($ps, 'encryption.encryption') ?: pxGet($ps, 'encryption.decryption') ?: ''));
+    return $e !== '' && strtolower($e) !== 'none';
+}
+/** Flow Vision hợp lệ khi VLESS chạy trên tcp có TLS/Reality, hoặc khi bật mã hoá VLESS (mlkem768x25519plus) trên tcp/ws/httpupgrade/xhttp. */
 function pxFlow(array $ps): string {
-    $f = (string)($ps['flow'] ?? '');
-    return ($f !== '' && (($ps['network'] ?? 'tcp') === 'tcp')) ? $f : '';
+    $f = trim((string)($ps['flow'] ?? ''));
+    if ($f === '' || $f === 'none') return '';
+    $net = (string)($ps['network'] ?? 'tcp');
+    $tls = (int)($ps['tls'] ?? 0);
+    if ($net === 'tcp' && $tls > 0) return $f;
+    if (pxHasVlessEnc($ps) && in_array($net, ['tcp', 'ws', 'httpupgrade', 'xhttp'], true)) return $f;
+    return '';
+}
+/** Keccak-f[1600] XOF (SHAKE128: rate=168, SHAKE256: rate=136) phục vụ sinh khoá hậu lượng tử FIPS-203 ML-KEM-768 do Levals tự phát triển */
+function pxKeccakXof(int $rate, string $in, int $outLen): string {
+    static $rc = [
+        0x0000000000000001, 0x0000000000008082, -9223372036854742902, -9223372034707259392,
+        0x000000000000808b, 0x0000000080000001, -9223372034707259263, -9223372036854743031,
+        0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a,
+        0x000000008000808b, -9223372036854775669, -9223372036854742903, -9223372036854743037,
+        -9223372036854743038, -9223372036854775680, 0x000000000000800a, -9223372034707292150,
+        -9223372034707259263, -9223372036854742912, 0x0000000080000001, -9223372034707259384,
+    ];
+    static $rot = [1,3,6,10,15,21,28,36,45,55,2,14,27,41,56,8,25,43,62,18,39,61,20,44];
+    static $piln = [10,7,11,17,18,3,5,16,8,21,24,4,15,23,19,13,12,2,20,14,22,9,6,1];
+    $rol = static fn(int $x, int $n): int => ($x << $n) | (($x >> (64 - $n)) & ((1 << $n) - 1));
+    $perm = static function (array &$st) use ($rc, $rot, $piln, $rol): void {
+        for ($r = 0; $r < 24; $r++) {
+            $bc = [$st[0]^$st[5]^$st[10]^$st[15]^$st[20], $st[1]^$st[6]^$st[11]^$st[16]^$st[21],
+                   $st[2]^$st[7]^$st[12]^$st[17]^$st[22], $st[3]^$st[8]^$st[13]^$st[18]^$st[23],
+                   $st[4]^$st[9]^$st[14]^$st[19]^$st[24]];
+            for ($i = 0; $i < 5; $i++) {
+                $t = $bc[($i + 4) % 5] ^ $rol($bc[($i + 1) % 5], 1);
+                for ($j = 0; $j < 25; $j += 5) $st[$j + $i] ^= $t;
+            }
+            $t = $st[1];
+            for ($i = 0; $i < 24; $i++) { $j = $piln[$i]; $u = $st[$j]; $st[$j] = $rol($t, $rot[$i]); $t = $u; }
+            for ($j = 0; $j < 25; $j += 5) {
+                $b0=$st[$j]; $b1=$st[$j+1]; $b2=$st[$j+2]; $b3=$st[$j+3]; $b4=$st[$j+4];
+                $st[$j]=$b0^(~$b1&$b2); $st[$j+1]=$b1^(~$b2&$b3); $st[$j+2]=$b2^(~$b3&$b4);
+                $st[$j+3]=$b3^(~$b4&$b0); $st[$j+4]=$b4^(~$b0&$b1);
+            }
+            $st[0] ^= $rc[$r];
+        }
+    };
+    $st = array_fill(0, 25, 0);
+    $lanes = intdiv($rate, 8);
+    $len = strlen($in); $off = 0;
+    while ($len - $off >= $rate) {
+        $blk = array_values(unpack('P' . $lanes, substr($in, $off, $rate)));
+        for ($i = 0; $i < $lanes; $i++) $st[$i] ^= $blk[$i];
+        $perm($st);
+        $off += $rate;
+    }
+    $rem = substr($in, $off) . "\x1f" . str_repeat("\x00", $rate - ($len - $off) - 1);
+    $rem[$rate - 1] = chr(ord($rem[$rate - 1]) | 0x80);
+    $blk = array_values(unpack('P' . $lanes, $rem));
+    for ($i = 0; $i < $lanes; $i++) $st[$i] ^= $blk[$i];
+    $out = '';
+    while (strlen($out) < $outLen) {
+        $perm($st);
+        for ($i = 0; $i < $lanes; $i++) $out .= pack('P', $st[$i]);
+    }
+    return substr($out, 0, $outLen);
+}
+function pxMlkem768PublicFromSeed(string $seed64): string {
+    $q = 3329;
+    static $zetas = null, $gammas = null;
+    if ($zetas === null) {
+        $zetas = $gammas = [];
+        $pow = static function (int $b, int $e) use ($q): int {
+            $a = 1; while ($e > 0) { if ($e & 1) $a = ($a * $b) % $q; $b = ($b * $b) % $q; $e >>= 1; } return $a;
+        };
+        for ($i = 0; $i < 128; $i++) {
+            $br = 0; for ($b = 0; $b < 7; $b++) if ($i & (1 << $b)) $br |= 1 << (6 - $b);
+            $zetas[$i] = $pow(17, $br);
+            $gammas[$i] = $pow(17, 2 * $br + 1);
+        }
+    }
+    $g = hash('sha3-512', substr($seed64, 0, 32) . "\x03", true);
+    $rho = substr($g, 0, 32);
+    $sigma = substr($g, 32, 32);
+    $sampleNtt = static function (string $rho, int $j, int $i) use ($q): array {
+        $buf = pxKeccakXof(168, $rho . chr($j) . chr($i), 840);
+        $p = []; $off = 0; $n = strlen($buf);
+        while (count($p) < 256 && $off + 2 < $n) {
+            $b0 = ord($buf[$off]); $b1 = ord($buf[$off + 1]); $b2 = ord($buf[$off + 2]); $off += 3;
+            $d1 = $b0 | (($b1 & 0x0f) << 8);
+            $d2 = ($b1 >> 4) | ($b2 << 4);
+            if ($d1 < $q) $p[] = $d1;
+            if (count($p) < 256 && $d2 < $q) $p[] = $d2;
+        }
+        return $p;
+    };
+    $sampleCbd2 = static function (string $sigma, int $nonce) use ($q): array {
+        $prf = pxKeccakXof(136, $sigma . chr($nonce), 128);
+        $p = array_fill(0, 256, 0);
+        for ($m = 0; $m < 128; $m++) {
+            $b = ord($prf[$m]);
+            $lo = $b & 0x0f; $x0 = ($lo & 1) + (($lo >> 1) & 1); $y0 = (($lo >> 2) & 1) + (($lo >> 3) & 1);
+            $p[2 * $m] = ($x0 + $q - $y0) % $q;
+            $hi = $b >> 4; $x1 = ($hi & 1) + (($hi >> 1) & 1); $y1 = (($hi >> 2) & 1) + (($hi >> 3) & 1);
+            $p[2 * $m + 1] = ($x1 + $q - $y1) % $q;
+        }
+        return $p;
+    };
+    $ntt = static function (array &$f) use ($q, $zetas): void {
+        $k = 1;
+        for ($len = 128; $len >= 2; $len >>= 1) {
+            for ($start = 0; $start < 256; $start += 2 * $len) {
+                $z = $zetas[$k++];
+                for ($j = $start; $j < $start + $len; $j++) {
+                    $t = ($z * $f[$j + $len]) % $q;
+                    $f[$j + $len] = ($f[$j] + $q - $t) % $q;
+                    $f[$j] = ($f[$j] + $t) % $q;
+                }
+            }
+        }
+    };
+    $s = [$sampleCbd2($sigma, 0), $sampleCbd2($sigma, 1), $sampleCbd2($sigma, 2)];
+    $e = [$sampleCbd2($sigma, 3), $sampleCbd2($sigma, 4), $sampleCbd2($sigma, 5)];
+    for ($i = 0; $i < 3; $i++) { $ntt($s[$i]); $ntt($e[$i]); }
+    $ek = '';
+    for ($i = 0; $i < 3; $i++) {
+        $t = $e[$i];
+        for ($j = 0; $j < 3; $j++) {
+            $a = $sampleNtt($rho, $j, $i);
+            for ($m = 0; $m < 128; $m++) {
+                $a0 = $a[2 * $m]; $a1 = $a[2 * $m + 1]; $b0 = $s[$j][2 * $m]; $b1 = $s[$j][2 * $m + 1];
+                $c0 = ($a0 * $b0 + (($a1 * $b1) % $q) * $gammas[$m]) % $q;
+                $c1 = ($a0 * $b1 + $a1 * $b0) % $q;
+                $t[2 * $m] = ($t[2 * $m] + $c0) % $q;
+                $t[2 * $m + 1] = ($t[2 * $m + 1] + $c1) % $q;
+            }
+        }
+        for ($m = 0; $m < 128; $m++) {
+            $x = $t[2 * $m]; $y = $t[2 * $m + 1];
+            $ek .= chr($x & 0xff) . chr((($x >> 8) & 0x0f) | (($y & 0x0f) << 4)) . chr(($y >> 4) & 0xff);
+        }
+    }
+    return $ek . $rho;
+}
+/** Sinh cặp cấu hình encryption (client) / decryption (node) chuẩn mlkem768x25519plus do Levals tự phát triển */
+function pxVlessEncGenerate(string $mode = 'native', string $rtt = '0rtt', string $auth = 'mlkem768', int $lifetime = 600): array {
+    $mode = in_array($mode, ['native', 'xorpub', 'random'], true) ? $mode : 'native';
+    $rtt = $rtt === '1rtt' ? '1rtt' : '0rtt';
+    $life = $rtt === '1rtt' ? '0s' : (max(60, min(86400, $lifetime > 0 ? $lifetime : 600)) . 's');
+    $authTypes = $auth === 'x25519' ? ['x25519'] : ($auth === 'both' ? ['mlkem768', 'x25519'] : ['mlkem768']);
+    $b64 = static fn(string $b): string => rtrim(strtr(base64_encode($b), '+/', '-_'), '=');
+    $enc = ["mlkem768x25519plus.$mode.$rtt"];
+    $dec = ["mlkem768x25519plus.$mode.$life"];
+    foreach ($authTypes as $a) {
+        if ($a === 'x25519') {
+            $priv = random_bytes(32); $priv[0] = chr(ord($priv[0]) & 248); $priv[31] = chr((ord($priv[31]) & 127) | 64);
+            $pub = sodium_crypto_scalarmult_base($priv);
+            $enc[] = $b64($pub); $dec[] = $b64($priv);
+        } else {
+            $seed = random_bytes(64);
+            $ek = pxMlkem768PublicFromSeed($seed);
+            $enc[] = $b64($ek); $dec[] = $b64($seed);
+        }
+    }
+    return ['encryption' => implode('.', $enc), 'decryption' => implode('.', $dec)];
 }
 function pxNodeRow(array $r): array {
     $r['id'] = (int)$r['id']; $r['server_port'] = (int)$r['server_port']; $r['rate'] = (float)$r['rate'];
@@ -235,7 +408,7 @@ function pxNodeConfig(array $node): array {
         'anytls' => $base + ['tls' => (int)($ps['tls_mode'] ?? 1), 'server_name' => pxGet($ps, 'tls.server_name'), 'tls_settings' => (int)($ps['tls_mode'] ?? 1) === 2 ? (function () use ($ps) { $r = $ps['reality_settings'] ?? []; $sp = (string)($r['server_port'] ?? ''); if (!empty($r['server_name']) && $sp !== '' && $sp !== '443') $r['dest'] = $r['server_name'] . ':' . $sp; return $r; })() : $ps['tls'], 'padding_scheme' => $ps['padding_scheme']],
         'socks', 'naive', 'http' => $base + ['tls' => (int)($ps['tls'] ?? 0), 'tls_settings' => $ps['tls_settings']],
         'mieru' => $base + ['transport' => $ps['transport'] ?? 'TCP', 'traffic_pattern' => $ps['traffic_pattern'] ?? '', 'mtu' => (int)($ps['mtu'] ?? 1400)],
-        'snell' => $base + ['cipher' => $ps['cipher'] ?? 'aes-128-gcm'],
+        'snell' => $base + ['cipher' => $ps['cipher'] ?? 'aes-128-gcm', 'version' => (int)($ps['version'] ?? 3)],
         default => $base,
     };
     // Cài đặt nâng cao cấp node & danh sách chặn IP cho levals-node (nhân native)
@@ -254,6 +427,15 @@ function pxNodeConfig(array $node): array {
             'route_only' => true,
             'on', 'off'  => false,
             default      => pxSniffRouteOnly(),
+        };
+        $dm = strtolower((string)($ps['desync_mode'] ?? 'auto'));
+        $r['desync_mode'] = in_array($dm, ['off', 'tls-record', 'tcp-sni', 'adaptive'], true) ? $dm : pxDesyncMode();
+        $r['desync_delay_ms'] = $dm === 'auto' ? pxDesyncDelay() : max(0, min(50, (int)($ps['desync_delay_ms'] ?? 2)));
+        $up = strtolower((string)($ps['unlock_probe'] ?? 'auto'));
+        $r['unlock_probe'] = match ($up) {
+            'on'    => true,
+            'off'   => false,
+            default => pxUnlockProbe(),
         };
         $r['user_tcp_limit'] = (int)($ps['user_tcp_limit'] ?? 0);
         $r['user_ip_limit'] = (int)($ps['user_ip_limit'] ?? 0);
@@ -536,8 +718,63 @@ function pxStatus(array $n, $st, $metrics = null): void {
     }
     if (is_array($metrics) && $metrics) {
         $m = array_intersect_key($metrics, array_flip(['uptime', 'active_connections', 'total_connections', 'total_users', 'active_users', 'inbound_speed', 'outbound_speed', 'load', 'kernel_status']));
+        foreach (['uptime', 'active_connections', 'total_connections', 'total_users', 'active_users', 'inbound_speed', 'outbound_speed'] as $ik) {
+            if (isset($m[$ik])) $m[$ik] = max(0, (int)$m[$ik]);
+        }
+        if (isset($metrics['desync_mode']) && is_string($metrics['desync_mode'])) {
+            $dm = strtolower(trim($metrics['desync_mode']));
+            if (in_array($dm, ['off', 'tls-record', 'tcp-sni', 'adaptive'], true)) $m['desync_mode'] = $dm;
+        }
+        if (isset($metrics['desync_hits'])) $m['desync_hits'] = max(0, (int)$metrics['desync_hits']);
+        if (isset($metrics['balancers']) && is_array($metrics['balancers'])) {
+            $bals = [];
+            foreach (array_slice($metrics['balancers'], 0, 24, true) as $bTag => $bInfo) {
+                if (!is_array($bInfo)) continue;
+                $members = [];
+                foreach (array_slice((array)($bInfo['members'] ?? []), 0, 24) as $mb) {
+                    if (!is_array($mb) || empty($mb['tag'])) continue;
+                    $members[] = [
+                        'tag' => mb_substr((string)$mb['tag'], 0, 64),
+                        'healthy' => !empty($mb['healthy']),
+                        'rtt_ms' => isset($mb['rtt_ms']) && is_numeric($mb['rtt_ms']) ? max(0, (int)$mb['rtt_ms']) : null,
+                        'fails' => max(0, (int)($mb['fails'] ?? 0)),
+                    ];
+                }
+                $bals[mb_substr((string)$bTag, 0, 64)] = [
+                    'strategy' => mb_substr((string)($bInfo['strategy'] ?? 'least-ping'), 0, 32),
+                    'members' => $members,
+                ];
+            }
+            if ($bals) $m['balancers'] = $bals;
+        }
+        if (isset($metrics['unlock']) && is_array($metrics['unlock'])) {
+            $u = $metrics['unlock'];
+            $svcs = [];
+            foreach (['chatgpt', 'netflix', 'youtube', 'tiktok', 'claude'] as $sk) {
+                if (isset($u['services'][$sk]) && is_array($u['services'][$sk])) {
+                    $sv = $u['services'][$sk];
+                    $svcs[$sk] = [
+                        'status' => mb_substr((string)($sv['status'] ?? 'blocked'), 0, 16),
+                        'region' => preg_replace('/[^A-Z]/', '', strtoupper(mb_substr((string)($sv['region'] ?? ''), 0, 4))),
+                        'via' => mb_substr((string)($sv['via'] ?? ''), 0, 64),
+                    ];
+                }
+            }
+            $m['unlock'] = [
+                'at' => max(0, (int)($u['at'] ?? time())),
+                'exit_ip' => mb_substr((string)($u['exit_ip'] ?? ''), 0, 64),
+                'exit_loc' => preg_replace('/[^A-Z]/', '', strtoupper(mb_substr((string)($u['exit_loc'] ?? ''), 0, 4))),
+                'warp' => mb_substr((string)($u['warp'] ?? 'off'), 0, 16),
+                'colo' => preg_replace('/[^A-Z0-9]/', '', strtoupper(mb_substr((string)($u['colo'] ?? ''), 0, 8))),
+                'rtt_ms' => max(0, (int)($u['rtt_ms'] ?? 0)),
+                'exit_via' => mb_substr((string)($u['exit_via'] ?? ''), 0, 64),
+                'services' => $svcs,
+            ];
+        } elseif (is_array($n['metrics']['unlock'] ?? null)) {
+            $m['unlock'] = $n['metrics']['unlock'];
+        }
         $m['at'] = gmdate('c');
-        db()->prepare('UPDATE px_nodes SET metrics = ? WHERE id = ?')->execute([json_encode($m), $n['id']]);
+        db()->prepare('UPDATE px_nodes SET metrics = ? WHERE id = ?')->execute([json_encode($m, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $n['id']]);
     }
 }
 function pxNodeApi(string $what): never {
@@ -574,7 +811,7 @@ function pxNodeApi(string $what): never {
                 foreach (pxJ($r['ips'], []) as $ip) $cnt[$uid][$ip] = 1;
             }
             pxReply(['alive' => (object)array_map('count', $cnt)]);
-        case 'status': pxTouch($n, true); pxStatus($n, $in); pxReply(['data' => true, 'code' => 0, 'message' => 'success']);
+        case 'status': pxTouch($n, true); pxStatus($n, $in, $in); pxReply(['data' => true, 'code' => 0, 'message' => 'success']);
         case 'kconfig':   // 11.42: file cấu hình bổ sung của nhân (kernel.custom_config) — script đồng bộ trên máy node tải mỗi phút
             // 11.48: script v2 báo phiên bản + lần bắt tay cuối của từng card WireGuard kernel (wg=sgw5:1700000000,…)
             $wg = ['v' => (int)($_GET['v'] ?? 1), 'cc' => (int)($_GET['cc'] ?? 1), 'at' => gmdate('c'), 'ifs' => []];
@@ -643,9 +880,85 @@ function pxUserServers(array $u): array {
             $pw = pxServerKey($n, $sk) . ':' . base64_encode(substr($u['uuid'], 0, $uk));
         }
         $n['password'] = $pw;
+        // Levals SmartSub™: đóng dấu chỉ số sức khoẻ lấy từ node giữ kết nối ($src = node cha nếu là bản sao)
+        $n['__last_check'] = $src['last_check_at'] ?? null;
+        $n['__load'] = (int)($src['online'] ?? 0);
+        $n['__cpu'] = (float)(is_array($src['status'] ?? null) ? ($src['status']['cpu'] ?? 0) : 0);
         $out[] = $n;
     }
     return $out;
+}
+
+/** Levals SmartSub™: sắp node trong link đăng ký theo sức khoẻ (node sống trước, loại node chết),
+ *  ưu tiên cùng quốc gia khách rồi tải thấp. Không bao giờ trả rỗng. Tắt bằng px_sub_smart = 0. */
+function pxSmartOrder(array $servers): array {
+    if (count($servers) < 2 || (string)setting('px_sub_smart', '1') !== '1') return $servers;
+    $deadSec = max(60, (int)setting('px_sub_dead_sec', '600'));
+    $now = time();
+    $cc = function_exists('ptVisitorCountry') ? (string)(ptVisitorCountry() ?? '') : '';
+    $scored = [];
+    foreach ($servers as $i => $n) {
+        $lc = $n['__last_check'] ?? null;
+        $known = $lc ? 1 : 0;
+        $alive = ($lc && ($now - strtotime($lc . ' UTC')) <= $deadSec) ? 1 : 0;
+        $scored[] = [
+            'i' => $i, 'n' => $n,
+            'alive' => $alive,
+            'known' => $known,
+            'same' => ($cc !== '' && strtoupper((string)($n['country'] ?? '')) === $cc) ? 1 : 0,
+            'load' => (int)($n['__load'] ?? 0),
+            'cpu' => (float)($n['__cpu'] ?? 0),
+            'sort' => (int)($n['sort'] ?? 0),
+        ];
+    }
+    // Có ít nhất 1 node sống → loại node đã chết (vẫn giữ node chưa từng báo cáo để không ẩn node mới).
+    if (array_filter($scored, fn($x) => $x['alive'])) {
+        $scored = array_values(array_filter($scored, fn($x) => $x['alive'] || $x['known'] === 0));
+    }
+    usort($scored, fn($a, $b) =>
+        [$b['alive'], $b['known'], $b['same'], $a['load'], $a['cpu'], $a['sort'], $a['i']]
+        <=>
+        [$a['alive'], $a['known'], $a['same'], $b['load'], $b['cpu'], $b['sort'], $b['i']]
+    );
+    return array_map(function ($x) { $n = $x['n']; unset($n['__last_check'], $n['__load'], $n['__cpu']); return $n; }, $scored);
+}
+
+/** Levals AntiFraud™: chấm điểm rủi ro chia sẻ/bán lại tài khoản từ IP trực tiếp (px_alive, cửa sổ gần đây).
+ *  Tín hiệu: (1) số IP vượt xa giới hạn thiết bị, (2) IP dùng chung bởi nhiều tài khoản (reseller/pool).
+ *  CHỈ báo cáo cho admin xem — không tự khoá (IP CGNAT/di động có thể dùng chung hợp lệ). */
+function pxFraudScan(int $windowSec = 1800): array {
+    $windowSec = max(300, min(3600, $windowSec));
+    $since = gmdate('Y-m-d H:i:s', time() - $windowSec);
+    $userIps = []; $ipUsers = [];
+    foreach (db()->query("SELECT user_id, ips FROM px_alive WHERE at > '$since'")->fetchAll() as $r) {
+        $uid = (int)$r['user_id'];
+        foreach (pxJ($r['ips'], []) as $ip) {
+            $ip = (string)$ip; if ($ip === '') continue;
+            $userIps[$uid][$ip] = 1; $ipUsers[$ip][$uid] = 1;
+        }
+    }
+    if (!$userIps) return ['generated_at' => gmdate('c'), 'window' => $windowSec, 'shared_ip_count' => 0, 'users' => []];
+    $ids = implode(',', array_map('intval', array_keys($userIps)));
+    $meta = [];
+    foreach (db()->query("SELECT id, name, device_limit FROM px_users WHERE id IN ($ids)")->fetchAll() as $r)
+        $meta[(int)$r['id']] = ['name' => (string)($r['name'] ?? ('#' . $r['id'])), 'dl' => (int)$r['device_limit']];
+    $sharedIps = []; // IP dùng bởi >= 3 tài khoản khác nhau
+    foreach ($ipUsers as $ip => $us) if (count($us) >= 3) $sharedIps[$ip] = count($us);
+    $out = [];
+    foreach ($userIps as $uid => $ips) {
+        $nip = count($ips); $dl = $meta[$uid]['dl'] ?? 0;
+        $myShared = 0; $maxCluster = 0;
+        foreach ($ips as $ip => $_) if (isset($sharedIps[$ip])) { $myShared++; $maxCluster = max($maxCluster, $sharedIps[$ip]); }
+        $score = 0; $reasons = [];
+        if ($dl > 0 && $nip > $dl * 2) { $score += min(40, ($nip - $dl) * 5); $reasons[] = "Số IP ($nip) vượt xa giới hạn thiết bị ($dl)"; }
+        elseif ($nip >= 8) { $score += min(30, $nip * 2); $reasons[] = "Nhiều IP đồng thời ($nip)"; }
+        if ($myShared > 0) { $score += min(55, $myShared * 10 + $maxCluster * 3); $reasons[] = "$myShared IP dùng chung với tài khoản khác (cụm tối đa $maxCluster)"; }
+        if ($score <= 0) continue;
+        $out[] = ['id' => $uid, 'name' => $meta[$uid]['name'] ?? ('#' . $uid), 'score' => (int)min(100, $score),
+            'distinct_ips' => $nip, 'device_limit' => $dl, 'shared_ips' => $myShared, 'max_cluster' => $maxCluster, 'reasons' => $reasons];
+    }
+    usort($out, fn($a, $b) => $b['score'] <=> $a['score']);
+    return ['generated_at' => gmdate('c'), 'window' => $windowSec, 'shared_ip_count' => count($sharedIps), 'users' => array_slice($out, 0, 200)];
 }
 function pxFp($ps): ?string { $u = $ps['utls'] ?? null; if (!is_array($u) || empty($u['enabled'])) return null; $f = (string)($u['fingerprint'] ?? 'chrome'); return $f === 'random' ? ['chrome', 'firefox', 'safari', 'ios', 'edge'][random_int(0, 4)] : $f; }
 function pxNetQuery(array $ps, array $n, array &$q, bool $vmessStyle = false): void {
@@ -782,6 +1095,13 @@ function pxClash(array $n): ?array {
             $a = $b + ['type' => 'anytls', 'password' => $pw, 'udp' => true, 'skip-cert-verify' => (bool)pxGet($ps, 'tls.allow_insecure')]; if ($s = pxGet($ps, 'tls.server_name')) $a['sni'] = $s; return $a;
         case 'socks': return $b + ['type' => 'socks5', 'username' => $pw, 'password' => $pw, 'udp' => true];
         case 'http': $a = $b + ['type' => 'http', 'username' => $pw, 'password' => $pw]; if ((int)($ps['tls'] ?? 0)) { $a['tls'] = true; if ($s = pxGet($ps, 'tls_settings.server_name')) $a['sni'] = $s; } return $a;
+        case 'mieru':
+            $a = $b + ['type' => 'mieru', 'username' => $pw, 'password' => $pw, 'transport' => strtoupper((string)($ps['transport'] ?? 'TCP'))];
+            if (isset($n['ports'])) $a['port-range'] = $n['ports'];
+            return $a;
+        case 'snell':
+            $ver = max(2, (int)($ps['version'] ?? 3));
+            return $b + ['type' => 'snell', 'psk' => $pw, 'version' => $ver] + ($ver >= 3 ? ['udp' => true] : []);
     }
     return null;
 }
@@ -810,6 +1130,7 @@ function pxSingbox(array $n): ?array {
     };
     switch ($n['type']) {
         case 'vless':
+            if (pxHasVlessEnc($ps)) return null;   // sing-box chưa hỗ trợ mã hoá VLESS (mlkem768x25519plus)
             $a = $b + ['type' => 'vless', 'uuid' => $pw, 'packet_encoding' => 'xudp']; if ($f = pxFlow($ps)) $a['flow'] = $f;
             if ((int)$ps['tls'] === 1) $a['tls'] = $tls(pxGet($ps, 'tls_settings.server_name'), (bool)pxGet($ps, 'tls_settings.allow_insecure'));
             if ((int)$ps['tls'] === 2) $a['tls'] = $tls(pxGet($ps, 'reality_settings.server_name'), false, $ps['reality_settings']);
@@ -942,19 +1263,21 @@ function pxSubscribe(string $token): never {
 function pxSubBuild(array $u): \Symfony\Component\HttpFoundation\Response {
     $expired = $u['expired_at'] && strtotime($u['expired_at'] . ' UTC') <= time();
     $over = $u['transfer_enable'] > 0 && $u['u'] + $u['d'] >= $u['transfer_enable'];
-    $servers = (!$u['enabled'] || $expired || $over) ? [] : pxUserServers($u);
-    // Flow Vision chỉ hợp lệ với VLESS trên tcp (TLS/Reality); transport khác (ws/grpc/httpupgrade/xhttp/h2/quic)
-    // nếu còn flow thì Mihomo / sing-box / v2rayN từ chối link → bỏ flow ngay từ nguồn cho mọi định dạng xuất
+    $servers = (!$u['enabled'] || $expired || $over) ? [] : pxSmartOrder(pxUserServers($u));
+    // Flow Vision hợp lệ với VLESS trên tcp có TLS/Reality, hoặc bên trong mã hoá VLESS (mlkem768x25519plus) trên tcp/ws/httpupgrade/xhttp
     foreach ($servers as &$sv) {
-        if (($sv['type'] ?? '') === 'vless' && ($sv['protocol_settings']['network'] ?? 'tcp') !== 'tcp') {
-            $sv['protocol_settings']['flow'] = null;
+        if (($sv['type'] ?? '') === 'vless') {
+            $sv['protocol_settings']['flow'] = pxFlow($sv['protocol_settings']) ?: null;
         }
     }
     unset($sv);
     // 11.32: gắn emoji cờ trước tên node (Shadowrocket, Clash, sing-box… lấy cờ ở đầu tên làm biểu tượng) — tắt bằng px_flag_name = 0
     if ((string)setting('px_flag_name', '1') === '1') foreach ($servers as &$sv) { if (($f = pxFlag((string)($sv['country'] ?? ''))) !== '' && !pxHasFlag((string)$sv['name'])) $sv['name'] = $f . ' ' . $sv['name']; } unset($sv);
     $exp = $u['expired_at'] ? strtotime($u['expired_at'] . ' UTC') : 0;
-    $h = ['Subscription-Userinfo' => "upload={$u['u']}; download={$u['d']}; total={$u['transfer_enable']}; expire=$exp", 'Profile-Update-Interval' => '12',
+    // Có node REALITY auto-rotate → hạ chu kỳ cập nhật để client tải lại SNI nguỵ trang mới sớm (hạn chế đứt sau khi xoay).
+    $updH = '12';
+    foreach ($servers as $sv) if (!empty(pxGet($sv, 'protocol_settings.reality_settings.auto_rotate'))) { $updH = '1'; break; }
+    $h = ['Subscription-Userinfo' => "upload={$u['u']}; download={$u['d']}; total={$u['transfer_enable']}; expire=$exp", 'Profile-Update-Interval' => $updH,
         'Content-Disposition' => "attachment; filename*=UTF-8''" . rawurlencode(pxSubName()), 'Profile-Title' => 'base64:' . base64_encode(pxSubName()), 'Cache-Control' => 'no-store',
         'X-Robots-Tag' => 'noindex'];
     // 11.13.3: "node" thông tin ở đầu danh sách như Xboard (bật trong trang quản trị): trang web, hết hạn, lưu lượng còn lại
@@ -1083,6 +1406,70 @@ function pxOfflineCheck(): array {
             }
         }
     } catch (Throwable $e) { error_log('[vpn] pxOfflineCheck ' . $e->getMessage()); }
+    return $done;
+}
+/** AntiFraud auto-action: định kỳ (30 phút) quét rủi ro, cảnh báo admin qua Telegram các tài khoản
+ *  điểm ≥ ngưỡng (dedupe 6h). CHỈ cảnh báo — không tự giảm device_limit (tránh nhầm IP CGNAT/di động). */
+function pxFraudAutoCheck(): array {
+    try {
+        if (setting('px_fraud_auto', '0') !== '1' || !function_exists('ptAdminTg')) return [];
+        if (time() - (int)setting('px_fraud_check', '0') < 1800) return [];
+        setSetting('px_fraud_check', (string)time());
+        $min = max(40, min(100, (int)setting('px_fraud_auto_min', '80')));
+        $scan = pxFraudScan(1800);
+        $alerted = [];
+        try { $alerted = json_decode((string)setting('px_fraud_alerted', '{}'), true) ?: []; } catch (\Throwable $e) {}
+        $now = time();
+        foreach ($alerted as $uid => $ts) if ($now - (int)$ts > 21600) unset($alerted[$uid]);
+        $new = [];
+        foreach ($scan['users'] as $u) {
+            if ($u['score'] < $min) break;   // danh sách đã sắp giảm dần
+            if (isset($alerted[(string)$u['id']])) continue;
+            $new[] = $u; $alerted[(string)$u['id']] = $now;
+        }
+        if ($new) {
+            $lines = array_map(fn($u) => "• {$u['name']} (#{$u['id']}) — điểm {$u['score']}, {$u['distinct_ips']} IP" . ($u['shared_ips'] ? ", {$u['shared_ips']} dùng chung" : ''), array_slice($new, 0, 15));
+            ptAdminTg("⚠️ Rủi ro chia sẻ/bán lại tài khoản (điểm ≥ $min)\n————\n" . implode("\n", $lines) . "\n\nChi tiết: Bảng điều khiển → An ninh → Quét rủi ro gian lận.");
+            setSetting('px_fraud_alerted', json_encode($alerted));
+            return ['px_fraud_alert:' . count($new)];
+        }
+    } catch (\Throwable $e) { error_log('[vpn] pxFraudAutoCheck ' . $e->getMessage()); }
+    return [];
+}
+/** REALITY auto-rotate (opt-in mỗi node): xoay reality_settings.server_name theo pool nguỵ trang —
+ *  định kỳ (px_rrot_hours, mặc định 6h) + tức thì khi probe_bans cao. Node tự rebind REALITY qua config sync
+ *  (dest ≡ server_name). Cặp khoá public/private & short_id giữ nguyên. Client đổi SNI khi tải lại sub. */
+function pxRealityRotate(): array {
+    $done = [];
+    try {
+        if (time() - (int)setting('px_rrot_check', '0') < 120) return [];   // quét mỗi 2 phút
+        setSetting('px_rrot_check', (string)time());
+        $now = time();
+        $rotSec = max(1800, (int)setting('px_rrot_hours', '6') * 3600);
+        foreach (db()->query("SELECT id, name, protocol_settings, metrics FROM px_nodes WHERE type IN ('vless','trojan','anytls')")->fetchAll() as $row) {
+            $ps = pxJ($row['protocol_settings'], []);
+            $r = is_array($ps) ? ($ps['reality_settings'] ?? null) : null;
+            if (!is_array($r) || empty($r['auto_rotate'])) continue;
+            $pool = array_values(array_filter(array_map(fn($x) => trim((string)$x), (array)($r['server_name_pool'] ?? [])), fn($x) => $x !== ''));
+            if (count($pool) < 2) continue;
+            $cur = (string)($r['server_name'] ?? '');
+            $id = (int)$row['id'];
+            $metrics = pxJ($row['metrics'], []);
+            $probe = (int)(is_array($metrics) ? ($metrics['probe_bans'] ?? 0) : 0);
+            $last = (int)setting('px_rrot_' . $id, '0');
+            $due = ($now - $last) >= $rotSec;
+            $probed = $probe >= 3 && ($now - $last) >= 900;   // dò quét: xoay sớm (tối thiểu cách 15 phút)
+            if (!$due && !$probed) continue;
+            $i = array_search($cur, $pool, true);
+            $next = $pool[($i === false ? 0 : $i + 1) % count($pool)];
+            if ($next === $cur) continue;
+            $ps['reality_settings']['server_name'] = $next;
+            db()->prepare('UPDATE px_nodes SET protocol_settings = ? WHERE id = ?')->execute([json_encode($ps, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $id]);
+            setSetting('px_rrot_' . $id, (string)$now);
+            $done[] = 'px_rrot:' . $id;
+            if ($probed && function_exists('ptAdminTg')) ptAdminTg("🔄 REALITY auto-rotate: node \"{$row['name']}\" đổi SNI nguỵ trang → \"$next\" (phát hiện dò quét).");
+        }
+    } catch (\Throwable $e) { error_log('[vpn] pxRealityRotate ' . $e->getMessage()); }
     return $done;
 }
 function pxTick(): array {
@@ -1259,7 +1646,11 @@ function pxNodeOut(array $n, array $byId = []): array {
         $n['out_warning'] = $o ? pxoUnsupported($o, $effKernel) : 'Outbound "' . $n['default_out'] . '" không còn tồn tại.';
     }
     $n['kernel_warning'] = null;
-    if (!$n['parent_id'] && $effKernel !== 'native' && is_array($n['metrics'] ?? null) && array_key_exists('kernel_status', $n['metrics']) && !$n['metrics']['kernel_status'])
+    if (!$n['parent_id'] && ($n['type'] ?? '') === 'snell' && $effKernel !== 'native')
+        $n['kernel_warning'] = 'Giao thức Snell chỉ chạy trên nhân native (levals-node) — hãy đổi nhân sang native.';
+    elseif (!$n['parent_id'] && ($n['type'] ?? '') === 'vless' && pxHasVlessEnc($n['protocol_settings'] ?? []) && $effKernel === 'singbox')
+        $n['kernel_warning'] = 'Mã hoá VLESS (mlkem768x25519plus) không chạy trên nhân sing-box — hãy chọn nhân native (levals-node).';
+    elseif (!$n['parent_id'] && $effKernel !== 'native' && is_array($n['metrics'] ?? null) && array_key_exists('kernel_status', $n['metrics']) && !$n['metrics']['kernel_status'])
         $n['kernel_warning'] = 'Nhân trên node đang dừng. Thường do chọn nhân ở web (' . ($n['kernel'] ?: 'singbox') . ') khác nhân đã cài trên node — kiểm tra bằng: grep -A1 "kernel:" /etc/xboard-node/config.yml';
     // 11.42: DNS của node (chống rò DNS qua đường ra) + lệnh cài script đồng bộ
     $n['dns_cfg'] = pxJ($n['dns_cfg'] ?? null, null);
@@ -1325,10 +1716,12 @@ function proxyRoute(string $action): void {
             'tombs' => (function () { pxTombEnsure(); return array_map(fn($t) => ['id' => (int)$t['id'], 'name' => $t['name'], 'type' => $t['type'], 'deleted_at' => iso($t['deleted_at']), 'last_seen_at' => iso($t['last_seen_at'])],
                 db()->query('SELECT id, name, type, deleted_at, last_seen_at FROM px_node_tomb ORDER BY id')->fetchAll()); })(),   // 11.53
             'ddns' => ['mode' => (string)setting('px_ddns_mode', ''), 'key' => (string)setting('px_ddns_key', ''), 'secret' => setting('px_ddns_secret', '') !== '' ? '••••••' : '', 'providers' => \App\Ddns\Ddns::list()],
-            'settings' => ['token' => pxToken(), 'panel' => pxPanelUrl(), 'panel_url' => (string)setting('px_panel_url', ''), 'sub_base' => pxSubBase(), 'sub_url' => (string)setting('px_sub_url', ''), 'sub_path' => pxSubPath(), 'block_quic' => pxBlockQuic(), 'sniffing' => pxSniffing(), 'sniff_route_only' => pxSniffRouteOnly(), 'ws_on' => setting('px_ws_on', '1') === '1', 'ws_running' => (function () { try { return \Illuminate\Support\Facades\Cache::has('ws_server:heartbeat'); } catch (\Throwable $e) { return false; } })(), 'ws_url' => (string)setting('px_ws_url', ''), 'ws_nodes' => (function () { try { return \Illuminate\Support\Facades\Cache::get('vpn:ws:nodes', []); } catch (\Throwable $e) { return []; } })(), 'sub_example' => pxSubUrl(str_repeat('x', 8)), 'sub_title' => (string)setting('px_sub_title', ''),
+            'settings' => ['token' => pxToken(), 'panel' => pxPanelUrl(), 'panel_url' => (string)setting('px_panel_url', ''), 'sub_base' => pxSubBase(), 'sub_url' => (string)setting('px_sub_url', ''), 'sub_path' => pxSubPath(), 'block_quic' => pxBlockQuic(), 'sniffing' => pxSniffing(), 'sniff_route_only' => pxSniffRouteOnly(), 'desync_mode' => pxDesyncMode(), 'desync_delay_ms' => pxDesyncDelay(), 'unlock_probe' => pxUnlockProbe(), 'ws_on' => setting('px_ws_on', '1') === '1', 'ws_running' => (function () { try { return \Illuminate\Support\Facades\Cache::has('ws_server:heartbeat'); } catch (\Throwable $e) { return false; } })(), 'ws_url' => (string)setting('px_ws_url', ''), 'ws_nodes' => (function () { try { return \Illuminate\Support\Facades\Cache::get('vpn:ws:nodes', []); } catch (\Throwable $e) { return []; } })(), 'sub_example' => pxSubUrl(str_repeat('x', 8)), 'sub_title' => (string)setting('px_sub_title', ''),
                 'info_nodes' => (string)setting('px_info_nodes', '0') === '1', 'surge_vless' => (string)setting('px_surge_vless', '1') === '1', 'info_site' => (string)setting('px_info_site', ''),
                 'proto_prefix' => setting('px_proto_prefix', '0') === '1', 'off_alert' => setting('px_off_alert', '1') === '1', 'flag_name' => (string)setting('px_flag_name', '1') === '1',
-                'node_latest' => (string)setting('px_node_latest', '0.2.0'),
+                'node_latest' => (string)setting('px_node_latest', '0.36.0'),
+                'sub_smart' => setting('px_sub_smart', '1') === '1', 'sub_dead_sec' => (int)setting('px_sub_dead_sec', '600'),
+                'fraud_auto' => setting('px_fraud_auto', '0') === '1', 'fraud_auto_min' => (int)setting('px_fraud_auto_min', '80'),
                 // 11.26: mẫu cấu hình đầy đủ theo từng app như Xboard (v2_subscribe_templates) — trống = mẫu mặc định
                 'tpl' => array_combine(PX_TPL_NAMES, array_map(fn($n) => (string)setting('px_tpl_full_' . $n, ''), PX_TPL_NAMES)),
                 'tpl_def' => array_combine(PX_TPL_NAMES, array_map(fn($n) => (string)xb_default_template($n), PX_TPL_NAMES))] + pxIntervals(),
@@ -1354,6 +1747,10 @@ function proxyRoute(string $action): void {
             'users' => array_map(fn($r) => ['id' => (int)$r['user_id'], 'name' => (string)($r['name'] ?? '#' . $r['user_id']), 't' => (int)$r['t']], $users->fetchAll()),
             'nodes' => array_map(fn($r) => ['id' => (int)$r['node_id'], 'name' => (string)($r['name'] ?? '#' . $r['node_id']), 't' => (int)$r['t']], $nodes->fetchAll())] + $ranks);
 
+    case 'admin_px_fraud':   // Levals AntiFraud™ — điểm rủi ro chia sẻ/bán lại tài khoản (report-only)
+        requireAdmin(); session_write_close_compat();
+        out(pxFraudScan((int)($_GET['window'] ?? 1800)));
+
     case 'admin_px_node_save':
         requireAdmin(); requirePost();
         $in = input(); $id = (int)($in['id'] ?? 0);
@@ -1373,6 +1770,7 @@ function proxyRoute(string $action): void {
         $sp = (int)($in['server_port'] ?? 0); if ($sp < 1 || $sp > 65535) fail('Cổng lắng nghe trên node không hợp lệ.');
         $ps = pxCleanSettings($type, $in['protocol_settings'] ?? []);
         if ($type === 'vless' && (int)$ps['tls'] === 2 && (!pxGet($ps, 'reality_settings.private_key') || !pxGet($ps, 'reality_settings.server_name'))) fail('Reality cần tên miền giả (SNI) và khoá riêng — bấm "Tạo khoá".');
+        if ($type === 'vless' && !empty(pxGet($ps, 'encryption.enabled')) && (in_array(strtolower(trim((string)pxGet($ps, 'encryption.decryption'))), ['', 'none'], true) || in_array(strtolower(trim((string)pxGet($ps, 'encryption.encryption'))), ['', 'none'], true))) fail('Mã hoá VLESS cần nhập đủ Decryption (node) và Encryption (client) — bấm "Tạo khoá".');
         $cc = is_array($in['cert_config'] ?? null) ? $in['cert_config'] : null;
         if ($cc) { $cc = array_intersect_key($cc, array_flip(['cert_mode', 'domain', 'email', 'dns_provider', 'dns_env', 'http_port', 'cert_file', 'key_file', 'cert_content', 'key_content'])); if (($cc['cert_mode'] ?? 'none') === 'none') $cc = null; }
         $vals = [$name, $type, $host, $port, $sp, max(0, min(100, (float)($in['rate'] ?? 1))), json_encode(array_values(array_filter(array_map('strval', (array)($in['tags'] ?? []))))),
@@ -1465,6 +1863,89 @@ function proxyRoute(string $action): void {
         adminLog('px_node', ($off ? 'tắt' : 'bật') . " node #{$n['id']} {$n['name']}");
         out(['ok' => true]);
 
+    case 'admin_px_node_probe':   // 2.19.0: Levals Pulse™ — kích hoạt kiểm toán tức thì đường ra & mở khoá Streaming/AI qua WebSocket
+        requireAdmin(); requirePost();
+        $targetId = (int)(input()['id'] ?? 0);
+        if ($targetId > 0) {
+            $n = pxNode($targetId);
+            if (!$n) fail('Không có node này.', 404);
+            if (!empty($n['parent_id'])) $targetId = (int)$n['parent_id'];
+        }
+        $wsRunning = false;
+        $wsNodes = [];
+        try {
+            $wsRunning = \Illuminate\Support\Facades\Cache::has(\App\WebSocket\NodeWorker::HEARTBEAT_CACHE_KEY);
+            $wsNodes = array_map('intval', (array)\Illuminate\Support\Facades\Cache::get('vpn:ws:nodes', []));
+        } catch (\Throwable $e) {}
+        if (!$wsRunning || !$wsNodes) {
+            fail('Chưa có node nào đang nối WebSocket — node sẽ tự động kiểm toán định kỳ ở nền hoặc hãy bật WebSocket ở mục Kết nối & đăng ký.');
+        }
+        $targets = $targetId > 0 ? (in_array($targetId, $wsNodes, true) ? [$targetId] : []) : $wsNodes;
+        if (!$targets) fail('Node này hiện chưa nối WebSocket (hoặc chạy bản < 0.34.0) — hãy chạy lvnode update trên VPS.');
+        foreach ($targets as $nid) {
+            try { \Illuminate\Support\Facades\Cache::put("ws:probe:{$nid}", 1, 60); } catch (\Throwable $e) {}
+        }
+        adminLog('px_node', 'quét mở khoá Levals Pulse™ cho ' . count($targets) . ' node');
+        out(['ok' => true, 'queued' => $targets, 'count' => count($targets)]);
+
+    case 'admin_px_node_update':   // 2.20.0: Levals FleetOTA™ — cập nhật levals-node từ xa qua WebSocket (node tự tải, kiểm SHA-256, khởi động lại)
+        requireAdmin(); requirePost();
+        $targetId = (int)(input()['id'] ?? 0);
+        $latest = preg_replace('/[^0-9.]/', '', (string)setting('px_node_latest', '0.36.0'));
+        if (!preg_match('/^\d+\.\d+\.\d+$/', $latest)) fail('Chưa đặt "Phiên bản levals-node mới nhất" hợp lệ trong Cài đặt.');
+        if ($targetId > 0) {
+            $n = pxNode($targetId);
+            if (!$n) fail('Không có node này.', 404);
+            if (!empty($n['parent_id'])) $targetId = (int)$n['parent_id'];
+        }
+        $wsNodes = [];
+        try { $wsNodes = array_map('intval', (array)\Illuminate\Support\Facades\Cache::get('vpn:ws:nodes', [])); } catch (\Throwable $e) {}
+        $cands = $targetId > 0 ? [$targetId] : $wsNodes;
+        $targets = [];
+        foreach ($cands as $nid) {
+            if (!in_array($nid, $wsNodes, true)) continue;
+            $row = pxNode($nid);
+            if (!$row) continue;
+            $cur = (string)($row['node_ver'] ?? '');
+            if ($targetId === 0 && ($cur === '' || version_compare($cur, $latest, '>='))) continue;
+            $targets[] = $nid;
+        }
+        if (!$targets) fail($targetId > 0 ? 'Node này chưa nối WebSocket — hãy chạy lvnode update trên VPS (một lần), các lần sau sẽ cập nhật từ xa được.' : 'Không có node cũ nào đang nối WebSocket.');
+        foreach ($targets as $nid) {
+            try { \Illuminate\Support\Facades\Cache::put("ws:update:{$nid}", $latest, 120); } catch (\Throwable $e) {}
+        }
+        adminLog('px_node', "cập nhật từ xa levals-node v{$latest} cho " . count($targets) . ' node');
+        out(['ok' => true, 'queued' => $targets, 'count' => count($targets), 'version' => $latest]);
+
+    case 'admin_px_node_unlock_tags':   // 2.19.0: Levals Pulse™ — đồng bộ tự động nhãn mở khoá (ChatGPT, Netflix, TikTok…) vào thẻ của node trên cổng khách
+        requireAdmin(); requirePost();
+        $targetId = (int)(input()['id'] ?? 0);
+        $managedLower = ['chatgpt', 'netflix', 'netflix orig', 'youtube', 'tiktok', 'claude'];
+        $labelMap = ['chatgpt' => 'ChatGPT', 'netflix' => 'Netflix', 'youtube' => 'YouTube', 'tiktok' => 'TikTok', 'claude' => 'Claude'];
+        $all = pxNodes();
+        $byId = array_column($all, null, 'id');
+        $updated = 0;
+        $stmt = db()->prepare('UPDATE px_nodes SET tags = ?, updated_at = ? WHERE id = ?');
+        foreach ($all as $n) {
+            if ($targetId > 0 && (int)$n['id'] !== $targetId) continue;
+            $src = !empty($n['parent_id']) && isset($byId[$n['parent_id']]) ? $byId[$n['parent_id']] : $n;
+            $svcs = $src['metrics']['unlock']['services'] ?? null;
+            if (!is_array($svcs) || !$svcs) continue;
+            $keep = array_values(array_filter((array)($n['tags'] ?? []), fn($t) => !in_array(mb_strtolower(trim((string)$t)), $managedLower, true)));
+            $auto = [];
+            foreach ($labelMap as $sk => $lbl) {
+                $st = (string)($svcs[$sk]['status'] ?? '');
+                if ($st === 'ok') $auto[] = $lbl;
+                elseif ($sk === 'netflix' && $st === 'originals') $auto[] = 'Netflix Orig';
+            }
+            $merged = array_values(array_unique(array_merge($keep, $auto)));
+            $stmt->execute([json_encode($merged, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), lnow(), $n['id']]);
+            $updated++;
+        }
+        if ($targetId > 0 && !$updated) fail('Node này chưa có dữ liệu kiểm toán mở khoá — hãy bấm Quét ngay trước.');
+        adminLog('px_node', "đồng bộ nhãn mở khoá cho $updated node");
+        out(['ok' => true, 'updated' => $updated]);
+
     case 'admin_px_node_reset':   // 11.27: đặt lại lưu lượng của node (như server/manage/resetTraffic của Xboard)
         requireAdmin(); requirePost();
         $n = pxNode(int_in('id')); if (!$n) fail('Không có node này.', 404);
@@ -1526,6 +2007,12 @@ function proxyRoute(string $action): void {
         $pub = sodium_crypto_scalarmult_base($priv);
         $b64 = fn($b) => rtrim(strtr(base64_encode($b), '+/', '-_'), '=');
         out(['private_key' => $b64($priv), 'public_key' => $b64($pub), 'short_id' => bin2hex(random_bytes(random_int(2, 8)))]);
+
+    case 'admin_px_vless_enc_keys':
+        requireAdmin(); requirePost();
+        if (!function_exists('sodium_crypto_scalarmult_base')) fail('Máy chủ thiếu tiện ích sodium của PHP.', 500);
+        $in = input();
+        out(pxVlessEncGenerate((string)($in['mode'] ?? 'native'), (string)($in['rtt'] ?? '0rtt'), (string)($in['auth'] ?? 'mlkem768'), (int)($in['lifetime'] ?? 600)));
 
     case 'admin_px_group_save':
         requireAdmin(); requirePost();
@@ -1672,6 +2159,13 @@ function proxyRoute(string $action): void {
         if (array_key_exists('block_quic', $in)) { setSetting('px_block_quic', !empty($in['block_quic']) ? '1' : '0'); $pushNodeCfg = true; }
         if (array_key_exists('sniffing', $in)) { setSetting('px_sniffing', !empty($in['sniffing']) ? '1' : '0'); $pushNodeCfg = true; }
         if (array_key_exists('sniff_route_only', $in)) { setSetting('px_sniff_route_only', !empty($in['sniff_route_only']) ? '1' : '0'); $pushNodeCfg = true; }
+        if (array_key_exists('desync_mode', $in)) {
+            $dm = strtolower(trim((string)$in['desync_mode']));
+            if (!in_array($dm, ['off', 'tls-record', 'tcp-sni', 'adaptive'], true)) fail('Chế độ chống chặn SNI/DPI không hợp lệ.');
+            setSetting('px_desync_mode', $dm); $pushNodeCfg = true;
+        }
+        if (array_key_exists('desync_delay_ms', $in)) { setSetting('px_desync_delay', (string)max(0, min(50, (int)$in['desync_delay_ms']))); $pushNodeCfg = true; }
+        if (array_key_exists('unlock_probe', $in)) { setSetting('px_unlock_probe', !empty($in['unlock_probe']) ? '1' : '0'); $pushNodeCfg = true; }
         if ($pushNodeCfg) {
             try { foreach ((array)\Illuminate\Support\Facades\Cache::get('vpn:ws:nodes', []) as $wn) \App\Services\NodeSyncService::notifyConfigUpdated((int)$wn); } catch (\Throwable $e) {}
         }
@@ -1692,6 +2186,10 @@ function proxyRoute(string $action): void {
         if (array_key_exists('proto_prefix', $in)) setSetting('px_proto_prefix', !empty($in['proto_prefix']) ? '1' : '0');
         if (array_key_exists('off_alert', $in)) setSetting('px_off_alert', !empty($in['off_alert']) ? '1' : '0');
         if (array_key_exists('flag_name', $in)) setSetting('px_flag_name', !empty($in['flag_name']) ? '1' : '0');   // 11.32
+        if (array_key_exists('sub_smart', $in)) setSetting('px_sub_smart', !empty($in['sub_smart']) ? '1' : '0');   // SmartSub
+        if (array_key_exists('sub_dead_sec', $in)) setSetting('px_sub_dead_sec', (string)max(60, min(3600, (int)$in['sub_dead_sec'])));
+        if (array_key_exists('fraud_auto', $in)) setSetting('px_fraud_auto', !empty($in['fraud_auto']) ? '1' : '0');   // AntiFraud auto-action
+        if (array_key_exists('fraud_auto_min', $in)) setSetting('px_fraud_auto_min', (string)max(40, min(100, (int)$in['fraud_auto_min'])));
         if (array_key_exists('node_latest', $in)) { $v = trim((string)$in['node_latest']); if ($v !== '' && !preg_match('/^[0-9][0-9A-Za-z.\-+]{0,30}$/', $v)) fail('Phiên bản node mới nhất không hợp lệ (vd 0.2.0).'); setSetting('px_node_latest', $v); }   // 2.9.7
         if (isset($in['tpl']) && is_array($in['tpl'])) foreach ($in['tpl'] as $n => $v) {
             if (!in_array($n, PX_TPL_NAMES, true)) continue;

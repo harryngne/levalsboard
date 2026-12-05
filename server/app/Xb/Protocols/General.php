@@ -161,15 +161,20 @@ class General extends AbstractProtocol
         $port = $server['port']; //节点端口
         $name = $server['name']; //节点名称
 
+        $net = (string)(data_get($server, 'protocol_settings.network') ?: 'tcp');
+        $tls = (int)data_get($server, 'protocol_settings.tls', 0);
+        $encStr = trim((string)data_get($protocol_settings, 'encryption.encryption', ''));
+        $hasEnc = (bool)data_get($protocol_settings, 'encryption.enabled') && $encStr !== '' && strtolower($encStr) !== 'none';
+        $rawFlow = trim((string)data_get($protocol_settings, 'flow', ''));
+        $flow = ($rawFlow !== '' && $rawFlow !== 'none' && (($net === 'tcp' && $tls > 0) || ($hasEnc && in_array($net, ['tcp', 'ws', 'httpupgrade', 'xhttp'], true))))
+            ? $rawFlow
+            : null;
         $config = [
             'mode' => 'multi', //grpc传输模式
             'security' => '', //传输层安全 tls/reality
-            'encryption' => match (data_get($protocol_settings, 'encryption.enabled')) {
-                true => data_get($protocol_settings, 'encryption.encryption', 'none'),
-                default => 'none'
-            },
+            'encryption' => $hasEnc ? $encStr : 'none',
             'type' => data_get($server, 'protocol_settings.network'), //传输协议
-            'flow' => data_get($protocol_settings, 'flow'),
+            'flow' => $flow,
         ];
         // 处理TLS
         switch (data_get($server, 'protocol_settings.tls')) {

@@ -115,7 +115,11 @@ class NodeWorker
             self::fresh();
             $v = pxUsersVersion();
             $full = [];
-            foreach (NodeRegistry::getConnectedNodeIds() as $id) if (Cache::pull("ws:full:{$id}")) $full[] = $id;
+            foreach (NodeRegistry::getConnectedNodeIds() as $id) {
+                if (Cache::pull("ws:full:{$id}")) $full[] = $id;
+                if (Cache::pull("ws:probe:{$id}")) NodeRegistry::send($id, 'node.probe', ['ts' => time()]);
+                if ($uv = Cache::pull("ws:update:{$id}")) NodeRegistry::send($id, 'node.update', ['version' => (string)$uv, 'ts' => time()]);
+            }
             foreach ($full as $id) {
                 $n = pxNode($id);
                 if ($n && ($c = NodeRegistry::get($id))) {

@@ -29,10 +29,16 @@ function pxoIsNativeNode(array $node): bool {
 
 /** Lý do outbound không chạy được trên nhân (null = được) */
 function pxoUnsupported(array $o, string $kernel): ?string {
+    $s = $o['settings'];
     if ($kernel !== 'native' && $o['protocol'] === 'balancer')
         return 'Nhóm cân bằng tải (Balancer) yêu cầu nhân native (levals-node).';
-    if ($kernel === 'native') return null;   // engine native của levals-node hỗ trợ toàn bộ giao thức outbound, TLS/Reality/WS, WireGuard/WARP và Balancer
-    $s = $o['settings'];
+    if ($kernel === 'native') {
+        if (in_array($o['protocol'], ['vless', 'vmess', 'trojan'], true) && !in_array((string)($s['network'] ?? 'tcp'), ['tcp', 'ws', ''], true))
+            return 'Đường ra nhân native (levals-node) hiện chỉ hỗ trợ truyền tải tcp hoặc ws (chưa hỗ trợ ' . $s['network'] . ').';
+        return null;
+    }
+    if ($kernel === 'singbox' && $o['protocol'] === 'vless' && !empty($s['encryption']) && strtolower((string)$s['encryption']) !== 'none')
+        return 'Nhân sing-box không hỗ trợ mã hoá VLESS (mlkem768x25519plus) — chọn nhân native (levals-node).';
     if ($kernel !== 'xray' && $o['protocol'] === 'wireguard')
         return 'sing-box của Xboard-Node đã bỏ outbound WireGuard (chỉ còn dạng endpoint, panel không gửi được) — chọn nhân native (levals-node) hoặc xray cho node.';
     if ($kernel === 'xray') {
@@ -71,7 +77,7 @@ function pxoNative(array $o, string $kernel): array {
             'socks', 'http' => ['servers' => [array_filter(['address' => $addr, 'port' => $port, 'users' => ($s['username'] ?? '') !== '' ? [['user' => $s['username'], 'pass' => (string)($s['password'] ?? '')]] : null])]],
             'shadowsocks' => ['servers' => [['address' => $addr, 'port' => $port, 'method' => $s['method'] ?? 'aes-128-gcm', 'password' => (string)($s['password'] ?? '')]]],
             'vmess' => ['vnext' => [['address' => $addr, 'port' => $port, 'users' => [['id' => $s['uuid'] ?? '', 'alterId' => 0, 'security' => $s['cipher'] ?? 'auto']]]]],
-            'vless' => ['vnext' => [['address' => $addr, 'port' => $port, 'users' => [array_filter(['id' => $s['uuid'] ?? '', 'encryption' => 'none', 'flow' => $s['flow'] ?? ''])]]]],
+            'vless' => ['vnext' => [['address' => $addr, 'port' => $port, 'users' => [array_filter(['id' => $s['uuid'] ?? '', 'encryption' => ($s['encryption'] ?? '') ?: 'none', 'flow' => $s['flow'] ?? ''])]]]],
             'trojan' => ['servers' => [['address' => $addr, 'port' => $port, 'password' => (string)($s['password'] ?? '')]]],
             // 11.47: MTU trống → 1280 (mặc định 1420 của Xray quá lớn khi gói WG lại đi qua mạng nhà PPPoE / 4G → gói bị cắt, tải lên đứng, tốc độ thấp);
             // domainStrategy: tên miền đích tra IPv4 khi đường hầm chỉ có địa chỉ IPv4 (nếu không app hay thử IPv6 → lỗi, "kết nối không ổn định")
@@ -108,7 +114,7 @@ function pxoNative(array $o, string $kernel): array {
         'http' => $base + array_filter(['username' => ($s['username'] ?? '') ?: null, 'password' => ($s['password'] ?? '') ?: null, 'tls' => $tls]),
         'shadowsocks' => $base + ['method' => $s['method'] ?? 'aes-128-gcm', 'password' => (string)($s['password'] ?? '')],
         'vmess' => $base + array_filter(['uuid' => $s['uuid'] ?? '', 'security' => ($s['cipher'] ?? '') ?: 'auto', 'alter_id' => 0, 'tls' => $tls, 'transport' => $tr], fn($v) => $v !== null),
-        'vless' => $base + array_filter(['uuid' => $s['uuid'] ?? '', 'flow' => ($s['flow'] ?? '') ?: null, 'tls' => $tls, 'transport' => $tr, 'packet_encoding' => 'xudp']),
+        'vless' => $base + array_filter(['uuid' => $s['uuid'] ?? '', 'flow' => ($s['flow'] ?? '') ?: null, 'encryption' => (!empty($s['encryption']) && strtolower((string)$s['encryption']) !== 'none') ? $s['encryption'] : null, 'tls' => $tls, 'transport' => $tr, 'packet_encoding' => 'xudp']),
         'trojan' => $base + array_filter(['password' => (string)($s['password'] ?? ''), 'tls' => $tls ?: ['enabled' => true, 'server_name' => ($s['sni'] ?? '') ?: $addr], 'transport' => $tr]),
         'hysteria2' => $base + array_filter(['password' => (string)($s['password'] ?? ''), 'up_mbps' => (int)($s['up'] ?? 0) ?: null, 'down_mbps' => (int)($s['down'] ?? 0) ?: null,
             'obfs' => ($s['obfs_password'] ?? '') !== '' ? ['type' => 'salamander', 'password' => $s['obfs_password']] : null, 'tls' => $tls]),
@@ -217,16 +223,27 @@ function pxoForNode(array $node, array &$r): void {
     }
     $hasProxyRoute = false;
     foreach ($routes as $x) if ($x['action'] === 'proxy' && isset($ok[strtolower((string)$x['action_value'])])) { $hasProxyRoute = true; break; }
-    if (($def === '' || !isset($ok[$def])) && !($isNative && ($hasProxyRoute || $hasAllowRoute))) return;
+    // 2.20.0 Levals SourceRoute: quy tắc có điều kiện nguồn (source:<CIDR> / sport:<cổng>) chỉ chạy được dạng custom_route_rules trên native
+    $hasSrcRoute = false;
+    if ($isNative) foreach ($routes as $x) foreach ((array)$x['match'] as $m) if (preg_match('/^(source|src|sport|source_port):/i', trim((string)$m))) { $hasSrcRoute = true; break 2; }
+    if (($def === '' || !isset($ok[$def])) && !($isNative && ($hasProxyRoute || $hasAllowRoute || $hasSrcRoute))) return;
     // Có đường ra mặc định (hoặc rule proxy / allow trên native): chuyển quy tắc định tuyến sang custom_route_rules để giữ đúng thứ tự (allow → quy tắc → chặn IP nội bộ → mặc định)
     $rules = []; $keep = [];
     foreach ($routes as $x) {
         if ($x['action'] === 'dns') { $keep[] = $x; continue; }
         if (!$isNative && $x['action'] === 'allow') continue;
-        $doms = []; $cidrs = [];
+        $doms = []; $cidrs = []; $srcs = []; $sports = [];
         foreach ((array)$x['match'] as $m) {
             $m = trim((string)$m);
             if ($m === '') continue;
+            if (preg_match('/^(source|src):(.+)$/i', $m, $mm)) {
+                $v = trim($mm[2]);
+                if (filter_var($v, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) $v .= '/32';
+                elseif (filter_var($v, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) $v .= '/128';
+                if ($v === 'private' || (str_contains($v, '/') && filter_var(explode('/', $v, 2)[0], FILTER_VALIDATE_IP))) $srcs[] = $v;
+                continue;
+            }
+            if (preg_match('/^(sport|source_port):(\d{1,5}(-\d{1,5})?)$/i', $m, $mm)) { $sports[] = $mm[2]; continue; }
             if (preg_match('/^(regexp|keyword|full|domain|geosite):/i', $m)) {
                 $doms[] = $m;
             } elseif (str_starts_with($m, 'geoip:') || (str_contains($m, '/') && filter_var(explode('/', $m, 2)[0], FILTER_VALIDATE_IP))) {
@@ -242,8 +259,9 @@ function pxoForNode(array $node, array &$r): void {
         $act = $x['action'] === 'proxy'
             ? (isset($ok[strtolower((string)$x['action_value'])]) ? ['type' => 'route', 'target' => $x['action_value']] : null)
             : ['type' => $x['action']];
-        if (!$act || (!$doms && !$cidrs)) continue;
-        $rules[] = ['name' => 'r' . $x['id'], 'match' => array_filter(['domain_suffixes' => $doms ?: null, 'ip_cidrs' => $cidrs ?: null]), 'action' => $act];
+        if (!$act || (!$doms && !$cidrs && !$srcs && !$sports)) continue;
+        if (!$isNative && ($srcs || $sports) && !$doms && !$cidrs) continue;
+        $rules[] = ['name' => 'r' . $x['id'], 'match' => array_filter(['domain_suffixes' => $doms ?: null, 'ip_cidrs' => $cidrs ?: null, 'source_cidrs' => $isNative ? ($srcs ?: null) : null, 'source_ports' => $isNative ? ($sports ?: null) : null]), 'action' => $act];
     }
     $rules[] = ['name' => 'private-block', 'match' => ['ip_cidrs' => ['10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.0.0.0/24', '192.168.0.0/16', '198.18.0.0/15', 'fc00::/7', 'fe80::/10', '::1/128']], 'action' => ['type' => 'block']];
     if ($def !== '' && isset($ok[$def])) {
@@ -320,10 +338,10 @@ function pxoClean(array $in, string $p = ''): array {
         if (!preg_match('#^https?://[^\s"\'<>]{3,250}$#i', $tu)) fail('URL kiểm tra kết nối của Balancer không hợp lệ.');
         return ['strategy' => $strategy, 'members' => $members, 'interval' => $interval, 'test_url' => $tu];
     }
-    $keys = ['address', 'port', 'uuid', 'password', 'username', 'method', 'cipher', 'flow', 'network', 'path', 'host', 'service_name', 'tls', 'sni', 'fp', 'alpn', 'insecure', 'pbk', 'sid',
+    $keys = ['address', 'port', 'uuid', 'password', 'username', 'method', 'cipher', 'flow', 'encryption', 'network', 'path', 'host', 'service_name', 'tls', 'sni', 'fp', 'alpn', 'insecure', 'pbk', 'sid',
         'up', 'down', 'obfs_password', 'congestion', 'wg_secret', 'wg_peer', 'wg_psk', 'wg_address', 'wg_reserved', 'mtu'];
     $s = [];
-    foreach ($keys as $k) if (array_key_exists($k, $in) && $in[$k] !== null && $in[$k] !== '') $s[$k] = is_bool($in[$k]) ? $in[$k] : (is_numeric($in[$k]) && in_array($k, ['port', 'up', 'down', 'mtu'], true) ? (int)$in[$k] : mb_substr(trim((string)$in[$k]), 0, 500));
+    foreach ($keys as $k) if (array_key_exists($k, $in) && $in[$k] !== null && $in[$k] !== '') $s[$k] = is_bool($in[$k]) ? $in[$k] : (is_numeric($in[$k]) && in_array($k, ['port', 'up', 'down', 'mtu'], true) ? (int)$in[$k] : mb_substr(trim((string)$in[$k]), 0, $k === 'encryption' ? 4000 : 500));
     $s['insecure'] = !empty($in['insecure']);
     if (!empty($in['wg_os'])) $s['wg_os'] = true;   // 11.48: WireGuard chạy bằng kernel Linux trên node (card sgw<id>)
     elseif (!empty($in['wg_kernel'])) $s['wg_kernel'] = true;   // 11.41: chỉ dùng TUN kernel khi admin bật (mặc định gVisor để UDP chạy được)

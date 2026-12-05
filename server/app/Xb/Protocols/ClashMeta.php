@@ -416,6 +416,14 @@ class ClashMeta extends AbstractProtocol
     public static function buildVless($password, $server)
     {
         $protocol_settings = data_get($server, 'protocol_settings', []);
+        $net = (string)(data_get($protocol_settings, 'network') ?: 'tcp');
+        $tls = (int)data_get($protocol_settings, 'tls', 0);
+        $encStr = trim((string)data_get($protocol_settings, 'encryption.encryption', ''));
+        $hasEnc = (bool)data_get($protocol_settings, 'encryption.enabled') && $encStr !== '' && strtolower($encStr) !== 'none';
+        $rawFlow = trim((string)data_get($protocol_settings, 'flow', ''));
+        $flow = ($rawFlow !== '' && $rawFlow !== 'none' && (($net === 'tcp' && $tls > 0) || ($hasEnc && in_array($net, ['tcp', 'ws', 'httpupgrade', 'xhttp'], true))))
+            ? $rawFlow
+            : null;
         $array = [
             'name' => $server['name'],
             'type' => 'vless',
@@ -426,11 +434,8 @@ class ClashMeta extends AbstractProtocol
             'cipher' => 'auto',
             'udp' => true,
             'packet-encoding' => 'xudp',   // Vision yêu cầu UDP qua XUDP; thiếu thì Mihomo gửi UoT thường → node từ chối UDP
-            'flow' => data_get($protocol_settings, 'flow'),
-            'encryption' => match (data_get($protocol_settings, 'encryption.enabled')) {
-                true => data_get($protocol_settings, 'encryption.encryption', 'none'),
-                default => 'none'
-            },
+            'flow' => $flow,
+            'encryption' => $hasEnc ? $encStr : 'none',
             'tls' => false
         ];
 

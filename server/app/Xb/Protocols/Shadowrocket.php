@@ -183,15 +183,24 @@ class Shadowrocket extends AbstractProtocol
             'remark' => $server['name'],
         ];
 
+        $encStr = trim((string)data_get($protocol_settings, 'encryption.encryption', ''));
+        $hasEnc = (bool)data_get($protocol_settings, 'encryption.enabled') && $encStr !== '' && strtolower($encStr) !== 'none';
+        if ($hasEnc) {
+            $config['encryption'] = $encStr;
+        }
+
         // 判断是否开启xtls
         if (data_get($protocol_settings, 'flow')) {
             $xtlsMap = [
                 'none' => 0,
                 'xtls-rprx-direct' => 1,
-                'xtls-rprx-vision' => 2
+                'xtls-rprx-vision' => 2,
+                'xtls-rprx-vision-udp443' => 2,
             ];
             if (array_key_exists(data_get($protocol_settings, 'flow'), $xtlsMap)) {
-                $config['tls'] = 1;
+                if ((int)data_get($protocol_settings, 'tls', 0) > 0) {
+                    $config['tls'] = 1;
+                }
                 $config['xtls'] = $xtlsMap[data_get($protocol_settings, 'flow')];
             }
         }

@@ -22,6 +22,7 @@ class Surge extends AbstractProtocol
         Server::TYPE_SOCKS,
         Server::TYPE_HTTP,
         Server::TYPE_TUIC,   // Levals 11.36: Surge hỗ trợ tuic (v4) / tuic-v5
+        Server::TYPE_SNELL,  // Levals: Surge hỗ trợ gốc giao thức Snell v2/v3
     ];
     protected $protocolRequirements = [
         'surge.hysteria.protocol_settings.version' => [2 => '2398'],
@@ -128,20 +129,24 @@ class Surge extends AbstractProtocol
         return implode(',', $config) . "\r\n";
     }
 
-    /** Levals 11.36 · VLESS (Surge iOS 6.0+ / Mac 6.12+): username=uuid, flow, REALITY (reality-public-key / reality-short-id), TLS, WebSocket.
-        Surge không có gRPC / XHTTP / HTTPUpgrade → bỏ qua node đó. */
+    /** Levals · VLESS (Surge iOS 6.0+ / Mac 6.12+): hỗ trợ đầy đủ VLESS Encryption (mlkem768x25519plus), Vision (trên TLS/REALITY hoặc bên trong VLESS Encryption kể cả tls=0 / WS / HTTPUpgrade / XHTTP), cùng các transport TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP. */
     public static function buildVless($password, $server)
     {
         $ps = data_get($server, 'protocol_settings', []);
         $net = (string)(data_get($ps, 'network') ?: 'tcp');
-        if (!in_array($net, ['tcp', 'ws'], true)) return '';
+        if (!in_array($net, ['tcp', 'ws', 'httpupgrade', 'grpc', 'xhttp'], true)) return '';
         if ($net === 'tcp' && data_get($ps, 'network_settings.header.type', 'none') === 'http') return '';
-        if (data_get($ps, 'encryption.enabled')) return '';   // VLESS Encryption (ML-KEM) Surge chưa hỗ trợ
-        $config = ["{$server['name']} = vless", "{$server['host']}", "{$server['port']}", "username={$password}"];
-        $flow = (string)data_get($ps, 'flow', '');
         $tls = (int)data_get($ps, 'tls', 0);
+        if ($net === 'grpc' && $tls === 0) return '';
+        if (in_array($net, ['ws', 'httpupgrade'], true) && $tls === 2) return '';
+
+        $hasEnc = (bool)data_get($ps, 'encryption.enabled');
+        $enc = trim((string)data_get($ps, 'encryption.encryption', ''));
+        if ($hasEnc && ($enc === '' || strtolower($enc) === 'none')) return '';
+
+        $config = ["{$server['name']} = vless", "{$server['host']}", "{$server['port']}", "username={$password}"];
         if ($tls === 2) {
-            $pk = (string)data_get($ps, 'reality_settings.public_key', '');
+            $pk = trim((string)data_get($ps, 'reality_settings.public_key', ''));
             if ($pk === '') return '';
             $config[] = "reality-public-key={$pk}";
             if ($sid = data_get($ps, 'reality_settings.short_id')) $config[] = "reality-short-id={$sid}";
@@ -151,17 +156,38 @@ class Surge extends AbstractProtocol
             if ($sni = data_get($ps, 'tls_settings.server_name')) $config[] = "sni={$sni}";
             if (data_get($ps, 'tls_settings.allow_insecure')) $config[] = 'skip-cert-verify=true';
         }
+        $flow = (string)data_get($ps, 'flow', '');
         if (in_array($flow, ['xtls-rprx-vision', 'xtls-rprx-vision-udp443'], true)) {
-            if ($tls === 0 || $net === 'ws') return '';   // vision cần TLS 1.3 / REALITY và không đi được qua WebSocket
-            $config[] = "flow={$flow}";
+            if (($hasEnc && $net !== 'grpc') || ($tls > 0 && $net === 'tcp')) {
+                $config[] = "flow={$flow}";
+            } elseif (!$hasEnc) {
+                return '';
+            }
+        }
+        if ($hasEnc) {
+            $config[] = "encryption={$enc}";
         }
         if ($net === 'ws') {
             $config[] = 'ws=true';
             if ($path = data_get($ps, 'network_settings.path')) $config[] = "ws-path={$path}";
-            if ($host = data_get($ps, 'network_settings.headers.Host')) $config[] = "ws-headers=Host:{$host}";
+            if ($host = (data_get($ps, 'network_settings.headers.Host') ?: data_get($ps, 'network_settings.host'))) $config[] = "ws-headers=Host:{$host}";
+        } elseif ($net === 'httpupgrade') {
+            $config[] = 'ws=true';
+            $config[] = 'ws-http-upgrade=true';
+            if ($path = data_get($ps, 'network_settings.path')) $config[] = "ws-path={$path}";
+            if ($host = (data_get($ps, 'network_settings.host') ?: data_get($ps, 'network_settings.headers.Host'))) $config[] = "ws-headers=Host:{$host}";
+        } elseif ($net === 'grpc') {
+            $config[] = 'grpc=true';
+            if ($svc = data_get($ps, 'network_settings.serviceName')) $config[] = "grpc-service-name={$svc}";
+        } elseif ($net === 'xhttp') {
+            $config[] = 'xhttp=true';
+            if ($path = data_get($ps, 'network_settings.path')) $config[] = "xhttp-path={$path}";
+            if ($host = data_get($ps, 'network_settings.host')) $config[] = "xhttp-host={$host}";
+            $mode = (string)data_get($ps, 'network_settings.mode', '');
+            if (in_array($mode, ['packet-up', 'stream-up', 'stream-one'], true)) $config[] = "xhttp-mode={$mode}";
         }
         $config[] = 'udp-relay=true';
-        return implode(',', $config) . "\r\n";
+        return implode(', ', $config) . "\r\n";
     }
 
     public static function buildShadowsocks($password, $server)

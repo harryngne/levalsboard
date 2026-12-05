@@ -108,7 +108,7 @@ class Stash extends AbstractProtocol
                 array_push($proxy, self::buildVmess($item['password'], $item));
                 array_push($proxies, $item['name']);
             }
-            if ($item['type'] === Server::TYPE_VLESS) {
+            if ($item['type'] === Server::TYPE_VLESS && !data_get($item, 'protocol_settings.encryption.enabled')) {
                 array_push($proxy, $this->buildVless($item['password'], $item));
                 array_push($proxies, $item['name']);
             }

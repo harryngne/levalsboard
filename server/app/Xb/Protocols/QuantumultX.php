@@ -102,6 +102,7 @@ class QuantumultX extends AbstractProtocol
     public static function buildVless($uuid, $server)
     {
         $protocol_settings = $server['protocol_settings'];
+        if (data_get($protocol_settings, 'encryption.enabled')) return '';
         $addr = Helper::wrapIPv6($server['host']);
         $config = [
             "vless={$addr}:{$server['port']}",

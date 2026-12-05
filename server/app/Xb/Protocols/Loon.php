@@ -270,6 +270,7 @@ class Loon extends AbstractProtocol
     public static function buildVless($password, $server)
 	{
 		$protocol_settings = data_get($server, 'protocol_settings', []);
+		if (data_get($protocol_settings, 'encryption.enabled')) return '';
 
 		$config = [
 			"{$server['name']}=VLESS",
