@@ -1352,6 +1352,7 @@ function pxNodeApi(string $what): never {
             if (!pxPushOnce($n, $in['push_id'] ?? null, fn() => pxTrafficIn($n, $trafficPayload))) $restOtaReply(['data' => true, 'duplicate' => true]);
             if (!$trafficPayload) db()->prepare('UPDATE px_nodes SET online = 0 WHERE id = ? AND online != 0')->execute([$n['id']]);
             $restOtaReply(['data' => true]);
+        case 'reqs': opsReqsIn($n, $in['reqs'] ?? null); pxReply(['data' => true]);   // Levals RequestMeter™ (levals-node ≥ 0.48)
         case 'audit': pxTouch($n, true); secAuditIn($n, is_array($in['hits'] ?? null) ? $in['hits'] : []); pxReply(['data' => true]);   // Levals AuditGuard™
         case 'alive': pxTouch($n, true); pxAlive($n, array_diff_key($in, array_flip(['token', 'node_id', 'node_type', 'machine_id', '__px']))); pxReply(['data' => true]);
         case 'alivelist':

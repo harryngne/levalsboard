@@ -558,13 +558,13 @@ function ptRedeem(array $a, string $code): string {
 
 /* ---------- Thống kê cho khách ---------- */
 function ptTrafficStats(array $a): array {
-    $days = []; for ($i = 29; $i >= 0; $i--) $days[gmdate('Y-m-d', time() - $i * 86400)] = ['u' => 0, 'd' => 0];
-    $nodes = [];
+    $days = []; for ($i = 29; $i >= 0; $i--) $days[gmdate('Y-m-d', time() - $i * 86400)] = ['u' => 0, 'd' => 0, 'reqs' => 0];
+    $nodes = []; $rc = function_exists('opsHasReqs') && opsHasReqs() ? ', s.reqs' : ', 0 AS reqs';   // 2.41: số request
     if ($a['px_user_id']) {
-        $s = db()->prepare('SELECT s.day, s.node_id, s.u, s.d, n.name FROM px_stat s LEFT JOIN px_nodes n ON n.id = s.node_id WHERE s.user_id = ? AND s.day >= ?');
+        $s = db()->prepare('SELECT s.day, s.node_id, s.u, s.d' . $rc . ', n.name FROM px_stat s LEFT JOIN px_nodes n ON n.id = s.node_id WHERE s.user_id = ? AND s.day >= ?');
         $s->execute([$a['px_user_id'], array_key_first($days)]);
         foreach ($s->fetchAll() as $r) {
-            $k = substr((string)$r['day'], 0, 10); if (isset($days[$k])) { $days[$k]['u'] += (int)$r['u']; $days[$k]['d'] += (int)$r['d']; }
+            $k = substr((string)$r['day'], 0, 10); if (isset($days[$k])) { $days[$k]['u'] += (int)$r['u']; $days[$k]['d'] += (int)$r['d']; $days[$k]['reqs'] += (int)$r['reqs']; }
             $nid = (int)$r['node_id']; $nodes[$nid] ??= ['name' => $r['name'] ?: ('#' . $nid), 'total' => 0]; $nodes[$nid]['total'] += (int)$r['u'] + (int)$r['d'];
         }
     }
@@ -572,12 +572,12 @@ function ptTrafficStats(array $a): array {
     // nhật ký kiểu Xboard (流量明细): mỗi ngày × node — tải lên / xuống thực, hệ số, tổng đã nhân hệ số (trừ vào gói)
     $logs = [];
     if ($a['px_user_id']) {
-        $s = db()->prepare('SELECT s.day, s.node_id, s.u, s.d, n.name, n.rate FROM px_stat s LEFT JOIN px_nodes n ON n.id = s.node_id WHERE s.user_id = ? ORDER BY s.day DESC, s.node_id LIMIT 300');
+        $s = db()->prepare('SELECT s.day, s.node_id, s.u, s.d' . $rc . ', n.name, n.rate FROM px_stat s LEFT JOIN px_nodes n ON n.id = s.node_id WHERE s.user_id = ? ORDER BY s.day DESC, s.node_id LIMIT 300');
         $s->execute([$a['px_user_id']]);
         foreach ($s->fetchAll() as $r) {
             $rate = $r['rate'] !== null && (float)$r['rate'] > 0 ? (float)$r['rate'] : 1.0;
             $logs[] = ['day' => substr((string)$r['day'], 0, 10), 'node' => $r['name'] ?: ('#' . (int)$r['node_id']), 'rate' => $rate,
-                'u' => (int)round((int)$r['u'] / $rate), 'd' => (int)round((int)$r['d'] / $rate), 'total' => (int)$r['u'] + (int)$r['d']];
+                'u' => (int)round((int)$r['u'] / $rate), 'd' => (int)round((int)$r['d'] / $rate), 'total' => (int)$r['u'] + (int)$r['d'], 'reqs' => (int)$r['reqs']];
         }
     }
     return ['days' => array_map(fn($k, $v) => ['day' => $k] + $v, array_keys($days), $days), 'nodes' => array_values($nodes), 'logs' => $logs];

@@ -211,8 +211,9 @@ function secReport(string $kind): array {
             $days = max(7, min(90, (int)($_GET['days'] ?? 30)));
             $from = gmdate('Y-m-d', time() - ($days - 1) * 86400); $hfrom = gmdate('Y-m-d H', time() - 7 * 86400 + 3600);
             $w = $uid ? ' AND user_id = ' . $uid : '';
-            $d = []; for ($i = $days - 1; $i >= 0; $i--) $d[gmdate('Y-m-d', time() - $i * 86400)] = ['u' => 0, 'd' => 0];
-            foreach ($pdo->query("SELECT day, SUM(u) AS u, SUM(d) AS d FROM px_stat WHERE day >= '$from'$w GROUP BY day")->fetchAll() as $r) { $k = substr((string)$r['day'], 0, 10); if (isset($d[$k])) $d[$k] = ['u' => (int)$r['u'], 'd' => (int)$r['d']]; }
+            $rq = function_exists('opsHasReqs') && opsHasReqs() ? 'SUM(reqs)' : '0';   // 2.41: số request
+            $d = []; for ($i = $days - 1; $i >= 0; $i--) $d[gmdate('Y-m-d', time() - $i * 86400)] = ['u' => 0, 'd' => 0, 'reqs' => 0];
+            foreach ($pdo->query("SELECT day, SUM(u) AS u, SUM(d) AS d, $rq AS reqs FROM px_stat WHERE day >= '$from'$w GROUP BY day")->fetchAll() as $r) { $k = substr((string)$r['day'], 0, 10); if (isset($d[$k])) $d[$k] = ['u' => (int)$r['u'], 'd' => (int)$r['d'], 'reqs' => (int)$r['reqs']]; }
             $h = []; for ($i = 7 * 24 - 1; $i >= 0; $i--) $h[gmdate('Y-m-d H', time() - $i * 3600)] = 0;
             try { foreach ($pdo->query("SELECT hour, SUM(u + d) AS t FROM px_stat_hour WHERE hour >= '$hfrom'$w GROUP BY hour")->fetchAll() as $r) if (isset($h[$r['hour']])) $h[$r['hour']] = (int)$r['t']; } catch (\Throwable $e) {}
             $heat = array_fill(0, 7, array_fill(0, 24, 0));   // [thứ (0 = CN)][giờ UTC] trong 7 ngày
@@ -235,11 +236,12 @@ function secReport(string $kind): array {
             $tot = (int)$pdo->query("SELECT COALESCE(SUM(u + d), 0) FROM px_stat WHERE day >= '$from'")->fetchColumn();
             $nodes = $pdo->query("SELECT s.node_id, n.name, n.type, SUM(s.u) AS u, SUM(s.d) AS d, COUNT(DISTINCT s.user_id) AS users FROM px_stat s LEFT JOIN px_nodes n ON n.id = s.node_id WHERE s.day >= '$from' GROUP BY s.node_id, n.name, n.type ORDER BY SUM(s.u + s.d) DESC LIMIT 30")->fetchAll();
             $pn = []; foreach ($pdo->query("SELECT node_id, SUM(u + d) AS t FROM px_stat WHERE day >= '$prev' AND day < '$from' GROUP BY node_id")->fetchAll() as $r) $pn[(int)$r['node_id']] = (int)$r['t'];
-            $users = $pdo->query("SELECT s.user_id, x.name, a.email, SUM(s.u) AS u, SUM(s.d) AS d, COUNT(DISTINCT s.node_id) AS nodes FROM px_stat s LEFT JOIN px_users x ON x.id = s.user_id LEFT JOIN pt_accounts a ON a.px_user_id = s.user_id WHERE s.day >= '$from' GROUP BY s.user_id, x.name, a.email ORDER BY SUM(s.u + s.d) DESC LIMIT 50")->fetchAll();
+            $rq = function_exists('opsHasReqs') && opsHasReqs() ? 'SUM(s.reqs)' : '0';
+            $users = $pdo->query("SELECT s.user_id, x.name, a.email, SUM(s.u) AS u, SUM(s.d) AS d, $rq AS reqs, COUNT(DISTINCT s.node_id) AS nodes FROM px_stat s LEFT JOIN px_users x ON x.id = s.user_id LEFT JOIN pt_accounts a ON a.px_user_id = s.user_id WHERE s.day >= '$from' GROUP BY s.user_id, x.name, a.email ORDER BY SUM(s.u + s.d) DESC LIMIT 50")->fetchAll();
             $avgU = (int)$pdo->query("SELECT COALESCE(AVG(t), 0) FROM (SELECT SUM(u + d) AS t FROM px_stat WHERE day >= '$from' GROUP BY user_id) z")->fetchColumn();
             return ['days' => $days, 'total' => $tot, 'avg_user' => $avgU,
                 'nodes' => array_map(fn($r) => ['id' => (int)$r['node_id'], 'name' => $r['name'] ?? ('#' . $r['node_id']), 'type' => $r['type'], 'u' => (int)$r['u'], 'd' => (int)$r['d'], 'users' => (int)$r['users'], 'prev' => $pn[(int)$r['node_id']] ?? 0], $nodes),
-                'users' => array_map(fn($r) => ['id' => (int)$r['user_id'], 'name' => $r['name'] ?? ('#' . $r['user_id']), 'email' => $r['email'], 'u' => (int)$r['u'], 'd' => (int)$r['d'], 'nodes' => (int)$r['nodes']], $users)];
+                'users' => array_map(fn($r) => ['id' => (int)$r['user_id'], 'name' => $r['name'] ?? ('#' . $r['user_id']), 'email' => $r['email'], 'u' => (int)$r['u'], 'd' => (int)$r['d'], 'reqs' => (int)$r['reqs'], 'nodes' => (int)$r['nodes']], $users)];
         }
     }
     fail('Loại báo cáo không hợp lệ.');
