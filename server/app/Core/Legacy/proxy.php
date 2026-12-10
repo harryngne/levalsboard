@@ -1227,6 +1227,9 @@ function pxStatus(array $n, $st, $metrics = null): void {
                     'rtt_ms' => isset($oInfo['rtt_ms']) && is_numeric($oInfo['rtt_ms']) ? max(0, (int)$oInfo['rtt_ms']) : null,
                     'at' => max(0, (int)($oInfo['at'] ?? time())),
                 ];
+                if (is_array($sm = $oInfo['seamless'] ?? null)) $outs[$cleanTag]['seamless'] = [   // 2.42: Levals SeamlessOut™ (levals-node ≥ 0.49)
+                    'srtt_ms' => is_numeric($sm['srtt_ms'] ?? null) ? (int)$sm['srtt_ms'] : null, 'rttvar_ms' => (int)($sm['rttvar_ms'] ?? 0), 'hedge_ms' => (int)($sm['hedge_ms'] ?? 0),
+                    'fails' => (int)($sm['fails'] ?? 0), 'open' => !empty($sm['open']), 'opens' => (int)($sm['opens'] ?? 0)];
             }
             if ($outs) $m['outbounds'] = $outs;
         } elseif (is_array($n['metrics']['outbounds'] ?? null)) {

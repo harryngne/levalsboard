@@ -8,7 +8,7 @@
 *Built on Laravel 12 · FrankenPHP (Octane) · MySQL 8.0+ · Redis & Horizon · Real-Time WebSocket*
 
 <p align="center">
-  <a href="https://github.com/harryngne/levalsboard"><img src="https://img.shields.io/badge/version-v2.41.0-6366f1?style=for-the-badge" alt="Version" /></a>
+  <a href="https://github.com/harryngne/levalsboard"><img src="https://img.shields.io/badge/version-v2.42.0-6366f1?style=for-the-badge" alt="Version" /></a>
   <img src="https://img.shields.io/badge/PHP-8.4%20FrankenPHP-777bb4?style=for-the-badge&logo=php&logoColor=white" alt="PHP 8.4 FrankenPHP" />
   <img src="https://img.shields.io/badge/Database-MySQL%208.0%2B-4479a1?style=for-the-badge&logo=mysql&logoColor=white" alt="MySQL Default" />
   <img src="https://img.shields.io/badge/Queue-Redis%20%2B%20Horizon-dc382d?style=for-the-badge&logo=redis&logoColor=white" alt="Redis Horizon" />
