@@ -190,6 +190,8 @@ function pxoForNode(array $node, array &$r): void {
         }
         $pt = strtolower($byTag[$t]['proxy_tag']);
         if ($pt !== '') $visit($pt);
+        $fb = strtolower(trim((string)($byTag[$t]['settings']['fallback'] ?? '')));   // 2.42: gửi kèm outbound dự phòng
+        if ($fb !== '' && $fb !== 'direct') $visit($fb);
         $order[] = $t;
     };
     foreach ($want as $t) $visit($t);
@@ -339,7 +341,7 @@ function pxoClean(array $in, string $p = ''): array {
         return ['strategy' => $strategy, 'members' => $members, 'interval' => $interval, 'test_url' => $tu];
     }
     $keys = ['address', 'port', 'uuid', 'password', 'username', 'method', 'cipher', 'flow', 'encryption', 'network', 'path', 'host', 'service_name', 'tls', 'sni', 'fp', 'alpn', 'insecure', 'pbk', 'sid',
-        'up', 'down', 'obfs_password', 'congestion', 'wg_secret', 'wg_peer', 'wg_psk', 'wg_address', 'wg_reserved', 'mtu'];
+        'up', 'down', 'obfs_password', 'congestion', 'wg_secret', 'wg_peer', 'wg_psk', 'wg_address', 'wg_reserved', 'mtu', 'fallback'];   // 2.42: fallback = đường dự phòng (levals-node ≥ 0.49)
     $s = [];
     foreach ($keys as $k) if (array_key_exists($k, $in) && $in[$k] !== null && $in[$k] !== '') $s[$k] = is_bool($in[$k]) ? $in[$k] : (is_numeric($in[$k]) && in_array($k, ['port', 'up', 'down', 'mtu'], true) ? (int)$in[$k] : mb_substr(trim((string)$in[$k]), 0, $k === 'encryption' ? 4000 : 500));
     $s['insecure'] = !empty($in['insecure']);
@@ -402,6 +404,11 @@ function proxyOutRoute(string $action): void {
             if (($s['address'] ?? '') === '' || ($s['port'] ?? 0) < 1 || $s['port'] > 65535) fail('Nhập địa chỉ và cổng máy chủ đích.');
             if (in_array($p, ['vless', 'vmess', 'tuic'], true) && !preg_match('/^[0-9a-f-]{36}$/i', (string)($s['uuid'] ?? ''))) fail('UUID không hợp lệ.');
             if (in_array($p, ['trojan', 'shadowsocks', 'hysteria2', 'anytls'], true) && ($s['password'] ?? '') === '') fail('Nhập mật khẩu.');
+            if (($fb = strtolower((string)($s['fallback'] ?? ''))) !== '') {   // 2.42: đường dự phòng phải là direct hoặc outbound có sẵn, không phải chính nó
+                if ($fb === strtolower($tag)) fail('Đường dự phòng không thể là chính outbound này.');
+                if ($fb !== 'direct' && !isset($all[$fb])) fail('Outbound dự phòng "' . $s['fallback'] . '" không tồn tại.');
+                $s['fallback'] = $fb === 'direct' ? 'direct' : (string)$all[$fb]['tag'];
+            }
             if ($p === 'wireguard' && (($s['wg_secret'] ?? '') === '' || ($s['wg_peer'] ?? '') === '' || ($s['wg_address'] ?? '') === '')) fail('WireGuard cần khoá riêng, khoá công khai của peer và địa chỉ nội bộ.');
             if ($p === 'wireguard') {
                 $s['wg_address'] = pxoWgAddr((string)$s['wg_address']);
