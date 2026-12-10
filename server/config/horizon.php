@@ -21,7 +21,7 @@ return [
     'environments' => [
         '*' => [
             'data-pipeline' => [
-                'connection' => 'redis',
+                'connection' => 'redis_fast',   // 2.25.3: giữ chỗ 150 s thay vì 7 giờ (xem config/queue.php)
                 'queue' => ['traffic_fetch', 'stat', 'user_alive_sync'],
                 'balance' => 'auto', 'autoScalingStrategy' => 'time', 'minProcesses' => 1, 'maxProcesses' => (int)env('HORIZON_DATA_PIPELINE_MAX', 8),
                 'memory' => (int)env('HORIZON_WORKER_MEMORY_MB', 128), 'maxTime' => (int)env('HORIZON_WORKER_MAX_TIME', 3600), 'maxJobs' => (int)env('HORIZON_WORKER_MAX_JOBS', 1000),
@@ -35,7 +35,7 @@ return [
                 'tries' => 3, 'timeout' => 30,
             ],
             'notification' => [
-                'connection' => 'redis',
+                'connection' => 'redis_fast',
                 'queue' => ['send_email', 'send_telegram', 'send_email_mass', 'node_sync'],
                 'balance' => 'auto', 'autoScalingStrategy' => 'size', 'minProcesses' => 1, 'maxProcesses' => (int)env('HORIZON_NOTIFICATION_MAX', 3),
                 'memory' => (int)env('HORIZON_WORKER_MEMORY_MB', 128), 'maxTime' => (int)env('HORIZON_WORKER_MAX_TIME', 3600), 'maxJobs' => (int)env('HORIZON_WORKER_MAX_JOBS', 1000),

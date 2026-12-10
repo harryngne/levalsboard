@@ -51,6 +51,7 @@ class VpnToMysqlCommand extends Command
 
         $this->info("2) Sao chép dữ liệu từ {$src} sang MySQL…");
         try {
+            require_once app_path('Core/vpn_to_mysql.php');
             $res = vpnToMysql($src, $pdo, (bool)$this->option('force'), fn(string $msg) => $this->line($msg));
         } catch (Throwable $e) {
             $this->error($e->getMessage());

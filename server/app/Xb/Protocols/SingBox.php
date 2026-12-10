@@ -5,7 +5,7 @@ use App\Xb\Helper;
 use Illuminate\Support\Arr;
 use App\Xb\AbstractProtocol;
 use App\Xb\Server;
-use Log;
+use Illuminate\Support\Facades\Log;
 
 class SingBox extends AbstractProtocol
 {
@@ -21,6 +21,7 @@ class SingBox extends AbstractProtocol
         Server::TYPE_SOCKS,
         Server::TYPE_HTTP,
         Server::TYPE_NAIVE,
+        Server::TYPE_WIREGUARD,
     ];
     private $config;
     const CUSTOM_TEMPLATE_FILE = 'resources/rules/custom.sing-box.json';
@@ -46,8 +47,7 @@ class SingBox extends AbstractProtocol
                     'xhttp' => '9999.0.0'
                 ],
                 'protocol_settings.encryption.enabled' => [
-                    true => '9999.0.0',
-                    1 => '9999.0.0',
+                    true => '9999.0.0',   // khoá true được PHP đổi thành 1 — không cần thêm khoá 1 trùng
                 ]
             ],
             'vmess' => [
@@ -137,6 +137,9 @@ class SingBox extends AbstractProtocol
         return is_array($jsonData) ? $jsonData : json_decode($jsonData, true);
     }
 
+    /** Outbound phụ (vd shadowtls cho SS) — không đưa vào nhóm chọn node */
+    protected array $helperOutbounds = [];
+
     protected function buildOutbounds()
     {
         $outbounds = $this->config['outbounds'];
@@ -183,6 +186,19 @@ class SingBox extends AbstractProtocol
                 $httpConfig = $this->buildHttp($this->user['uuid'], $item);
                 $proxies[] = $httpConfig;
             }
+            if ($item['type'] === Server::TYPE_WIREGUARD && data_get($protocol_settings, 'client_private_key')) {
+                // Levals WireGate™: sing-box ≥ 1.11 dùng "endpoints" cho WireGuard (outbound wireguard cũ đã bị bỏ)
+                $coreVer = $this->getSingBoxCoreVersion();
+                if (empty($coreVer) || version_compare($coreVer, '1.11.0', '>=')) {
+                    $proxies[] = [
+                        'type' => 'wireguard', 'tag' => $item['name'], '__endpoint' => true,
+                        'address' => array_values(array_filter([data_get($protocol_settings, 'client_ip') . '/32', data_get($protocol_settings, 'client_ipv6') ? data_get($protocol_settings, 'client_ipv6') . '/128' : null])),
+                        'private_key' => data_get($protocol_settings, 'client_private_key'),
+                        'mtu' => (int) data_get($protocol_settings, 'mtu', 1420),
+                        'peers' => [['address' => $item['host'], 'port' => (int) $item['port'], 'public_key' => data_get($protocol_settings, 'server_public_key'), 'allowed_ips' => ['0.0.0.0/0', '::/0']]],
+                    ];
+                }
+            }
             if ($item['type'] === Server::TYPE_NAIVE && data_get($protocol_settings, 'tls')) {
                 $coreVer = $this->getSingBoxCoreVersion();
                 if (empty($coreVer) || version_compare($coreVer, '1.13.0', '>=')) {
@@ -227,7 +243,27 @@ class SingBox extends AbstractProtocol
         }
         unset($outbound);
 
-        $outbounds = array_merge($outbounds, $proxies);
+        // Levals ShadowFront™ (2.36): VLESS / VMess / Trojan / AnyTLS đứng sau ShadowTLS v3 → outbound shadowtls riêng + detour
+        foreach ($this->servers as $item) {
+            $st = data_get($item, 'protocol_settings.shadow_tls');
+            if (!in_array($item['type'] ?? '', ['vless', 'vmess', 'trojan', 'anytls'], true) || empty($st['enabled']) || empty($st['password'])) continue;
+            foreach ($proxies as &$p) {
+                if (($p['tag'] ?? null) !== $item['name'] || isset($p['detour'])) continue;
+                $tag = $p['tag'] . ' · shadowtls';
+                $hs = explode(':', (string) ($st['handshake'] ?? 'www.microsoft.com'))[0] ?: 'www.microsoft.com';
+                $this->helperOutbounds[] = ['type' => 'shadowtls', 'tag' => $tag, 'server' => $p['server'], 'server_port' => $p['server_port'], 'version' => 3,
+                    'password' => (string) $st['password'], 'tls' => ['enabled' => true, 'server_name' => $hs, 'utls' => ['enabled' => true, 'fingerprint' => 'chrome']]];
+                unset($p['server'], $p['server_port']);
+                $p['detour'] = $tag;
+            }
+            unset($p);
+        }
+        $endpoints = [];
+        foreach ($proxies as $i => $p) {
+            if (!empty($p['__endpoint'])) { unset($p['__endpoint']); $endpoints[] = $p; unset($proxies[$i]); }
+        }
+        if ($endpoints) $this->config['endpoints'] = array_merge($this->config['endpoints'] ?? [], $endpoints);
+        $outbounds = array_merge($outbounds, array_values($proxies), $this->helperOutbounds);
         $this->config['outbounds'] = $outbounds;
         return $outbounds;
     }
@@ -548,9 +584,28 @@ class SingBox extends AbstractProtocol
         $array['method'] = data_get($protocol_settings, 'cipher');
         $array['password'] = data_get($server, 'password', $password);
         if (data_get($protocol_settings, 'plugin') && data_get($protocol_settings, 'plugin_opts')) {
-            $array['plugin'] = data_get($protocol_settings, 'plugin');
-            $array['plugin_opts'] = data_get($protocol_settings, 'plugin_opts', '');
+            $plugin = (string) data_get($protocol_settings, 'plugin');
+            if (in_array($plugin, ['shadow-tls', 'shadowtls'], true)) {
+                // Levals ShadowFront™ (2.33): sing-box không có plugin shadow-tls → outbound shadowtls riêng + SS đi qua (detour)
+                $o = [];
+                foreach (array_filter(explode(';', (string) data_get($protocol_settings, 'plugin_opts', ''))) as $kv) {
+                    [$k, $v] = array_pad(explode('=', $kv, 2), 2, '');
+                    $o[trim($k)] = trim($v);
+                }
+                $tag = $array['tag'] . ' · shadowtls';
+                $this->helperOutbounds[] = [
+                    'type' => 'shadowtls', 'tag' => $tag, 'server' => $array['server'], 'server_port' => $array['server_port'],
+                    'version' => (int) ($o['version'] ?? 3) ?: 3, 'password' => (string) ($o['password'] ?? ''),
+                    'tls' => ['enabled' => true, 'server_name' => (string) ($o['host'] ?? 'www.microsoft.com'), 'utls' => ['enabled' => true, 'fingerprint' => 'chrome']],
+                ];
+                unset($array['server'], $array['server_port']);
+                $array['detour'] = $tag;
+            } else {
+                $array['plugin'] = $plugin;
+                $array['plugin_opts'] = data_get($protocol_settings, 'plugin_opts', '');
+            }
         }
+        $this->appendMultiplex($array, $protocol_settings);
 
         return $array;
     }
@@ -936,11 +991,13 @@ class SingBox extends AbstractProtocol
 
     protected function appendMultiplex(&$array, $protocol_settings)
     {
+        // Vision (xtls-rprx-vision) không đi chung được với mux — sing-box từ chối cấu hình như vậy
+        if (($array['type'] ?? '') === 'vless' && !empty($array['flow'])) return;
         if ($multiplex = data_get($protocol_settings, 'multiplex')) {
             if (data_get($multiplex, 'enabled')) {
                 $array['multiplex'] = [
                     'enabled' => true,
-                    'protocol' => data_get($multiplex, 'protocol', 'yamux'),
+                    'protocol' => data_get($multiplex, 'protocol', 'h2mux'),
                     'max_connections' => data_get($multiplex, 'max_connections'),
                     'min_streams' => data_get($multiplex, 'min_streams'),
                     'max_streams' => data_get($multiplex, 'max_streams'),

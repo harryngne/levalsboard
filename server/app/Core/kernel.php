@@ -8,7 +8,7 @@
  */
 declare(strict_types=1);
 
-const SCHEMA_VERSION = 27;   // tăng mỗi khi thêm file trong database/migrations
+const SCHEMA_VERSION = 29;   // tăng mỗi khi thêm file trong database/migrations
 require_once __DIR__ . '/core.php';
 
 function sessReset(array $data): void { \App\Core\SessionBag::reset($data); }
@@ -140,7 +140,10 @@ function vpnTick(): array {
         $ck = class_exists(\App\Utils\CacheKey::class) ? \App\Utils\CacheKey::get('SCHEDULE_LAST_CHECK_AT') : 'SCHEDULE_LAST_CHECK_AT';
         \Illuminate\Support\Facades\Cache::put($ck, time(), 300);
     } catch (Throwable $e) {}
-    $done = array_merge($done, pxOfflineCheck(), pxFraudAutoCheck(), pxRealityRotate(), ptOrderExpire());
+    if (function_exists('secSuspendSweep') && ($n = secSuspendSweep())) $done[] = 'resume:' . $n;
+    if (function_exists('opsTick')) $done = array_merge($done, opsTick());
+    if (function_exists('guardBkTick')) $done = array_merge($done, guardBkTick());   // 2.39: sao lưu tự động   // 2.38: số liệu node theo phút, sự cố, tự động hoá   // 2.37: hết thời gian tạm ngưng → tự mở
+    $done = array_merge($done, pxOfflineCheck(), pxPulseAlerts(), pxFraudAutoCheck(), pxRealityRotate(), ptOrderExpire());
     try { pxUptimeRecord(); } catch (Throwable $e) { error_log('[vpn] uptime ' . $e->getMessage()); }   // 2.3.0: trang trạng thái
     try { $done = array_merge($done, ptMailQueueTick()); } catch (Throwable $e) { error_log('[vpn] mailq ' . $e->getMessage()); }   // 2.6.0
     try { $done = array_merge($done, pxDdnsTick()); } catch (Throwable $e) { error_log('[vpn] ddns ' . $e->getMessage()); }   // 2.4.0
@@ -152,6 +155,13 @@ function vpnTick(): array {
 /* ---------------- Định tuyến thao tác ---------------- */
 function vpn_dispatch(string $action): never {
     try {
+        if (function_exists('guardTokenAuth')) guardTokenAuth($action);   // 2.39: API token quản trị
+        if (str_starts_with($action, 'admin_') && function_exists('guardIpGate')) guardIpGate($action);   // 2.39: IP whitelist
+        secPermGate($action);   // 2.37: phân quyền chi tiết cho quản trị viên phụ
+        if (str_starts_with($action, 'admin_') && function_exists('guardApprovalGate')) guardApprovalGate($action);   // 2.39: duyệt thao tác nguy hiểm
+        if (str_starts_with($action, 'admin_guard_')) guardAdminRoute($action);
+        if (str_starts_with($action, 'admin_sec_')) secAdminRoute($action);
+        if (str_starts_with($action, 'admin_ops_')) opsAdminRoute($action);   // 2.38: Levals OpsCenter™
         switch ($action) {
         case 'vpn_tick':
             if (!isLoopback((string)($_SERVER['REMOTE_ADDR'] ?? '')) || !empty($_SERVER['HTTP_X_REAL_IP']) || !hash_equals(vpnTickToken(), (string)($_GET['t'] ?? ''))) fail('Không có quyền.', 403);
@@ -178,7 +188,7 @@ function vpn_dispatch(string $action): never {
             // Định tuyến các phân hệ V2 Quản trị (Laravel Jobs / Queue / Horizon, Plugin Core, Giao diện Landing & Cổng khách)
             if (str_starts_with($action, 'admin_sys_')) {
                 requireAdmin();
-                if ($action === 'admin_sys_job_act') requirePost(); else session_write_close_compat();
+                if (in_array($action, ['admin_sys_job_act', 'admin_sys_ota_start', 'admin_sys_ota_rollback', 'admin_sys_ota_config'], true)) requirePost(); else session_write_close_compat();
                 $ctl = app(\App\Http\Controllers\V2\Admin\SystemController::class);
                 $req = request();
                 $res = match ($action) {
@@ -188,6 +198,11 @@ function vpn_dispatch(string $action): never {
                     'admin_sys_supervisors' => $ctl->supervisors($req),
                     'admin_sys_jobs' => $ctl->jobs($req),
                     'admin_sys_job_act' => $ctl->action($req),
+                    'admin_sys_ota_info' => $ctl->otaInfo($req),
+                    'admin_sys_ota_status' => $ctl->otaStatus($req),
+                    'admin_sys_ota_start' => $ctl->otaStart($req),
+                    'admin_sys_ota_rollback' => $ctl->otaRollback($req),
+                    'admin_sys_ota_config' => $ctl->otaConfig($req),
                     default => null,
                 };
                 if ($res) throw new \App\Core\ApiResponse($res);
@@ -235,6 +250,7 @@ function vpn_dispatch(string $action): never {
             if (str_starts_with($action, 'admin_pt')) portalAdminRoute($action);
             if (str_starts_with($action, 'pt_')) portalRoute($action);
             if (str_starts_with($action, 'admin_px_machine')) pxMachineRoute($action);
+            if (str_starts_with($action, 'admin_px_ssh')) pxSshRoute($action);
             if (str_starts_with($action, 'admin_px_outbound')) proxyOutRoute($action);
             if (str_starts_with($action, 'admin_px') || str_starts_with($action, 'px_')) proxyRoute($action);
             fail('Không có chức năng này.', 404);
@@ -306,3 +322,7 @@ function srvT(string $msg): string {
     }
     return $msg;
 }
+
+require_once __DIR__ . '/Legacy/portal_secops.php';
+require_once __DIR__ . '/Legacy/portal_ops.php';
+require_once __DIR__ . '/Legacy/portal_guard.php';   // 2.39: IP whitelist / API token / duyệt / sao lưu / khởi động lại node / scheduler   // 2.38: dashboard / node health / logs / AI Agent / tự động hoá   // 2.37: AuditGuard / lịch sử đăng nhập / báo cáo / phân quyền

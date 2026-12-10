@@ -27,8 +27,22 @@ $say = function (string $msg) { fwrite(STDOUT, '[' . date('H:i:s') . "] $msg\n")
 
 $port = (int)($ENV['VPN_PORT'] ?? 8110) ?: 8110;
 $art = "$SERVER/artisan";
-// dọn tiến trình sót của CHÍNH bản này (theo đường dẫn tuyệt đối)
-foreach (["$art octane:frankenphp", "$art vpn:tick", "$art horizon", "$art queue:work", "$art vpn:ws", "$art ws-server", "levals-vpn-ws", "WorkerMan"] as $p) @exec('pkill -f ' . escapeshellarg($p) . ' 2>/dev/null');
+// dọn tiến trình sót của CHÍNH bản cài này (theo đường dẫn tuyệt đối + kiểm tra cwd cho WorkerMan để không ảnh hưởng site khác cùng máy)
+foreach (["$art octane:frankenphp", "$art vpn:tick", "$art horizon", "$art queue:work", "$art vpn:ws", "$art ws-server"] as $p) {
+    @exec('pkill -f ' . escapeshellarg($p) . ' 2>/dev/null');
+}
+foreach (glob('/proc/[0-9]*/cmdline') ?: [] as $cf) {
+    $pid = (int)basename(dirname($cf));
+    if ($pid <= 1 || $pid === getmypid()) continue;
+    $cmd = (string)@file_get_contents($cf);
+    if ($cmd !== '' && (str_contains($cmd, 'WorkerMan') || str_contains($cmd, 'levals-vpn-ws'))) {
+        $cwd = (string)@readlink("/proc/$pid/cwd");
+        if ($cwd === $SERVER || str_contains($cmd, $SERVER)) {
+            if (function_exists('posix_kill')) @posix_kill($pid, 15);
+            else @exec("kill -TERM $pid 2>/dev/null");
+        }
+    }
+}
 @exec("command -v fuser >/dev/null && fuser -k $port/tcp 2>/dev/null");
 usleep(800000);
 @unlink("$SERVER/storage/logs/octane-server-state.json");

@@ -66,7 +66,7 @@ function vpnSecretSettingKeys(): array {
     static $map = null;
     if ($map !== null) return $map;
     $keys = [
-        'px_token', 'px_ddns_key', 'px_ddns_secret', 'pt_tg_secret',
+        'px_token', 'px_ssh_secret', 'px_ddns_key', 'px_ddns_secret', 'pt_tg_secret',
         'pt_captcha_secret', 'pt_tg_token', 'pt_smtp_pass', 'pt_mail_key', 'pt_mail_secret',
         'pt_jp_key', 'pt_jp_privkey', 'pt_ai_key', 'pt_ai_secret',
         'pt_discord_webhook', 'pt_slack_webhook', 'pt_discord_bot', 'pt_slack_bot', 'pt_oa_discord_secret',
@@ -74,7 +74,7 @@ function vpnSecretSettingKeys(): array {
         'pt_stripe_sk', 'pt_stripe_whsec', 'pt_epay_key', 'pt_cb_key', 'pt_cb_secret', 'pt_pp_secret',
         'pt_btcpay_key', 'pt_btcpay_whsec', 'pt_cp_ipn', 'pt_payos_key', 'pt_payos_checksum',
         'pt_oa_facebook_secret', 'pt_oa_twitter_secret', 'pt_oa_linkedin_secret', 'pt_oa_github_secret',
-        'pt_oa_gitlab_secret', 'pt_oa_bitbucket_secret', 'pt_oa_slack_secret',
+        'pt_oa_gitlab_secret', 'pt_oa_bitbucket_secret', 'pt_oa_slack_secret', 'vpn_ota_gh_token',
     ];
     if (defined('PT_SECRETS') && is_array(PT_SECRETS)) {
         foreach (PT_SECRETS as $k) $keys[] = $k;

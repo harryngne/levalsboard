@@ -236,6 +236,122 @@ class SystemController extends Controller
     }
 
     /**
+     * Levals PanelOTA™: lấy toàn cảnh phiên bản hiện tại, bản mới trên GitHub, trạng thái tiến trình và danh sách sao lưu.
+     */
+    public function otaInfo(Request $request): JsonResponse
+    {
+        if ($denied = $this->guardOwner($request)) {
+            return $denied;
+        }
+        $in = $this->mergedInput($request);
+        $force = !empty($in['refresh']) || !empty($request->query('refresh'));
+        $ota = app(\App\Services\PanelOtaService::class);
+        return $this->json($ota->getOverview($force));
+    }
+
+    /**
+     * Levals PanelOTA™: lấy nhanh tiến độ 0% → 100% và luồng log trực tiếp (tự dọn OPcache của worker PHP-FPM khi hoàn tất).
+     */
+    public function otaStatus(Request $request): JsonResponse
+    {
+        if ($denied = $this->guardOwner($request)) {
+            return $denied;
+        }
+        static $lastOpcacheFlushAt = 0;
+        $ota = app(\App\Services\PanelOtaService::class);
+        $st = $ota->getStatus();
+        $fin = (int)($st['finished_at'] ?? 0);
+        if (($st['state'] ?? '') === 'done' && $fin > $lastOpcacheFlushAt) {
+            $lastOpcacheFlushAt = $fin;
+            if (function_exists('opcache_reset')) {
+                @opcache_reset();
+            }
+        }
+        return $this->json($st);
+    }
+
+    /**
+     * Levals PanelOTA™: kích hoạt cập nhật Panel từ xa ở nền.
+     */
+    public function otaStart(Request $request): JsonResponse
+    {
+        if ($denied = $this->guardOwner($request)) {
+            return $denied;
+        }
+        try {
+            $in = $this->mergedInput($request);
+            $ota = app(\App\Services\PanelOtaService::class);
+            $status = $ota->startUpdate(!empty($in['force']));
+            if (function_exists('adminLog')) {
+                adminLog('panel_ota', 'cập nhật panel lên v' . ($status['target_version'] ?? 'latest'));
+            }
+            return $this->json(['ok' => true, 'status' => $status]);
+        } catch (Throwable $e) {
+            return $this->jsonError($e->getMessage(), 422, 'ota_start_failed');
+        }
+    }
+
+    /**
+     * Levals PanelOTA™: khôi phục (Rollback) Panel về một bản sao lưu trước đó.
+     */
+    public function otaRollback(Request $request): JsonResponse
+    {
+        if ($denied = $this->guardOwner($request)) {
+            return $denied;
+        }
+        try {
+            $in = $this->mergedInput($request);
+            $backupId = trim((string)($in['backup_id'] ?? ''));
+            if ($backupId === '') {
+                return $this->jsonError('Thiếu mã bản sao lưu cần khôi phục.', 422, 'missing_backup');
+            }
+            $ota = app(\App\Services\PanelOtaService::class);
+            $status = $ota->startRollback($backupId);
+            if (function_exists('adminLog')) {
+                adminLog('panel_ota_rollback', $backupId);
+            }
+            return $this->json(['ok' => true, 'status' => $status]);
+        } catch (Throwable $e) {
+            return $this->jsonError($e->getMessage(), 422, 'ota_rollback_failed');
+        }
+    }
+
+    /**
+     * Levals PanelOTA™: lưu cấu hình kho nguồn / nhánh / GitHub Read Token đã mã hoá.
+     */
+    public function otaConfig(Request $request): JsonResponse
+    {
+        if ($denied = $this->guardOwner($request)) {
+            return $denied;
+        }
+        try {
+            $in = $this->mergedInput($request);
+            $ota = app(\App\Services\PanelOtaService::class);
+            $ota->saveConfig($in);
+            if (function_exists('adminLog')) {
+                adminLog('panel_ota_cfg', 'cập nhật cấu hình PanelOTA');
+            }
+            return $this->json($ota->getOverview(true));
+        } catch (Throwable $e) {
+            return $this->jsonError($e->getMessage(), 422, 'ota_config_failed');
+        }
+    }
+
+    /**
+     * Chỉ chủ trang (`vpnOwner()`) mới được phép cập nhật / khôi phục mã nguồn Panel.
+     */
+    protected function guardOwner(Request $request): ?JsonResponse
+    {
+        if ($denied = $this->guardAdmin($request)) {
+            return $denied;
+        }
+        if (function_exists('vpnOwner') && !vpnOwner()) {
+            return $this->jsonError('Chỉ chủ trang mới được phép cập nhật hoặc khôi phục mã nguồn Panel.', 403, 'owner_required');
+        }
+        return null;
+    }
+
+    /**
      * Đảm bảo người gọi đang có phiên Quản trị viên hợp lệ.
      */
     protected function guardAdmin(Request $request): ?JsonResponse

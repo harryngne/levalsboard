@@ -93,6 +93,22 @@ function ptSeoDesc(): string {
     $d = trim(preg_replace('/\s+/', ' ', $d));
     return mb_strlen($d) > 170 ? rtrim(mb_substr($d, 0, 167)) . '…' : $d;
 }
+/** Trang mở khi bấm biểu tượng ứng dụng: đường dẫn hiện tại của cổng khách ("/" hoặc "/<đường dẫn cổng>") */
+function ptPwaStart(string $p): string { return preg_match('#^/[A-Za-z0-9._-]{0,40}$#', $p) ? $p : '/'; }
+/** Levals AppShell™ (2.32): web app manifest của cổng khách */
+function ptManifest(string $start): array {
+    $start = ptPwaStart($start);
+    $name = ptTitle() ?: 'Levals VPN';
+    $logo = ptAssetUrl('logo');
+    $icons = $logo !== ''
+        ? [['src' => $logo, 'sizes' => '512x512', 'type' => 'image/png', 'purpose' => 'any'], ['src' => '/icons/maskable-512.png', 'sizes' => '512x512', 'type' => 'image/png', 'purpose' => 'maskable']]
+        : [['src' => '/icons/icon-192.png', 'sizes' => '192x192', 'type' => 'image/png', 'purpose' => 'any'], ['src' => '/icons/icon-512.png', 'sizes' => '512x512', 'type' => 'image/png', 'purpose' => 'any'], ['src' => '/icons/maskable-512.png', 'sizes' => '512x512', 'type' => 'image/png', 'purpose' => 'maskable']];
+    return [
+        'id' => $start, 'name' => $name, 'short_name' => mb_substr($name, 0, 12), 'description' => ptSeoDesc(),
+        'lang' => 'vi', 'dir' => 'ltr', 'start_url' => $start . '?src=pwa', 'scope' => '/', 'display' => 'standalone',
+        'background_color' => '#f5f6fa', 'theme_color' => '#f5f6fa', 'icons' => $icons,
+    ];
+}
 function ptCanonical(string $origin): string {
     $land = ptLandingHosts()[0] ?? '';
     $host = strtolower(preg_replace('#^https?://|:\d+$#', '', $origin));
@@ -100,7 +116,8 @@ function ptCanonical(string $origin): string {
     if (ptHost() !== '' && $host === ptHost()) return 'https://' . ptHost() . '/';
     return $origin . '/' . ptPath();
 }
-function ptPortalHtml(string $html, string $origin): string {
+function ptPortalHtml(string $html, string $origin, string $start = '/'): string {
+    $start = ptPwaStart($start);
     $e = fn(string $s) => htmlspecialchars($s, ENT_QUOTES | ENT_HTML5, 'UTF-8');
     $abs = fn(string $u) => $u === '' ? '' : (preg_match('#^https?://#', $u) ? $u : $origin . $u);
     $name = ptTitle(); $title = ptSeoTitle(); $desc = ptSeoDesc();
@@ -127,6 +144,13 @@ function ptPortalHtml(string $html, string $origin): string {
         $t[] = '<link rel="icon" href="' . $e($fav) . '">';
         $t[] = '<link rel="apple-touch-icon" href="' . $e($fav) . '">';
     }
+    // Levals AppShell™ (2.32): cài cổng khách như ứng dụng (PWA) — manifest động theo tên / màu / logo thương hiệu
+    $html = preg_replace('#<link rel="manifest"[^>]*>\s*#i', '', $html);
+    $t[] = '<link rel="manifest" href="/manifest.webmanifest?start=' . rawurlencode($start) . '">';
+    $t[] = '<meta name="mobile-web-app-capable" content="yes">';
+    $t[] = '<meta name="apple-mobile-web-app-capable" content="yes">';
+    $t[] = '<meta name="apple-mobile-web-app-status-bar-style" content="default">';
+    $t[] = '<meta name="apple-mobile-web-app-title" content="' . $e(mb_substr($name, 0, 30)) . '">';
     // JSON-LD + nội dung tĩnh (chỉ khi cho phép lập chỉ mục)
     $pre = '';
     if ($index) {
@@ -905,7 +929,8 @@ function ptAdminActor(): ?string {
             }
         } catch (\Throwable $e) {}
     }
-    return $GLOBALS['ADMIN_ACTOR'] = 'khách:' . $a['email'];
+    if (!empty($GLOBALS['__appr_actor'])) return $GLOBALS['ADMIN_ACTOR'] = (string)$GLOBALS['__appr_actor'];   // 2.39: chạy lại thao tác đã duyệt
+    return $GLOBALS['ADMIN_ACTOR'] = (!empty($a['_token_name']) ? 'token:' . $a['_token_name'] . ' · ' : 'khách:') . $a['email'];
 }
 /** Phiên Laravel hiện tại là admin cổng khách? (dùng ở routes/web.php để trả trang quản trị) */
 function ptAdminSession($request): bool {

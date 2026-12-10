@@ -2,6 +2,7 @@
 
 namespace App\Xb;
 
+use App\Utils\Dict;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Validator;
 

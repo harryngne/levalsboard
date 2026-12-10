@@ -27,7 +27,8 @@ function ptAccFilter(array $f): array {
     if ($grp === 'none') $w[] = 'u.group_id IS NULL'; elseif ((int)$grp > 0) { $w[] = 'u.group_id = ?'; $args[] = (int)$grp; }
     $now = lnow();
     switch ((string)($f['status'] ?? '')) {
-        case 'banned': $w[] = "a.status <> 'active'"; break;
+        case 'banned': $w[] = "a.status <> 'active' AND a.status <> 'suspended'"; break;
+        case 'suspended': $w[] = 'a.susp_since IS NOT NULL'; break;   // 2.37
         case 'active': $w[] = "a.status = 'active'"; break;
         case 'valid': $w[] = "a.status = 'active' AND a.plan_id IS NOT NULL AND (u.expired_at IS NULL OR u.expired_at > ?) AND (u.transfer_enable = 0 OR u.u + u.d < u.transfer_enable)"; $args[] = $now; break;
         case 'expired': $w[] = 'a.plan_id IS NOT NULL AND u.expired_at IS NOT NULL AND u.expired_at <= ?'; $args[] = $now; break;
@@ -54,7 +55,7 @@ function ptAccAdminOut(array $r, array $alive): array {
         'speed_limit' => (int)($r['u_speed'] ?? 0), 'device_limit' => (int)($r['u_dev'] ?? 0), 'tcp_limit' => (int)($r['u_tcp'] ?? 0), 'group_id' => $r['u_gid'] === null ? null : (int)$r['u_gid'], 'group' => $r['group_name'],
         'online' => count($ips), 'ips' => $ips, 'last_online_at' => iso($r['u_lo'] ?? null),
         'uuid' => $r['u_uuid'] ?? null, 'sub' => !empty($r['u_tok']) ? pxSubUrl($r['u_tok']) : null,
-        'status' => $r['status'], 'ban_reason' => $r['ban_reason'], 'inviter' => $r['inviter'], 'telegram' => (bool)$r['tg_id'],
+        'status' => $r['status'], 'ban_reason' => $r['ban_reason'], 'suspension' => function_exists('secSuspendOut') ? secSuspendOut($r) : null, 'inviter' => $r['inviter'], 'telegram' => (bool)$r['tg_id'],
         'google' => (bool)$r['google_sub'], 'auto_renew' => (bool)$r['auto_renew'], 'withdraw_lock' => (bool)($r['withdraw_lock'] ?? false), 'role' => $r['role'] ?? 'user', 'reg_ip' => $r['reg_ip'] ?? null,
         'reset_day' => (int)($r['u_rd'] ?? 0), 'reset_month' => (int)($r['u_rm'] ?? 0), 'addon' => (int)($r['u_addon'] ?? 0),
         'reset_count' => (int)($r['u_rc'] ?? 0), 'next_reset' => $r['u_rd'] ? pxNextReset(['reset_day' => $r['u_rd'], 'reset_month' => $r['u_rm'], 'last_reset_at' => $r['u_lr']]) : null, 'px_user_id' => $pid,
@@ -96,7 +97,7 @@ function ptUsersAdminRoute(string $action, string $me): void {
             $al = db()->prepare('SELECT a.node_id, a.ips, a.at, n.name FROM px_alive a LEFT JOIN px_nodes n ON n.id = a.node_id WHERE a.user_id = ? AND a.at > ?'); $al->execute([$a['px_user_id'], $since]);
             foreach ($al->fetchAll() as $r) foreach (pxJ($r['ips'], []) as $ip) $alive[] = ['ip' => (string)$ip, 'node' => $r['name'] ?? ('#' . $r['node_id']), 'at' => iso($r['at'])];
         }
-        out(['orders' => array_map(fn($x) => ['id' => (int)$x['id'], 'trade_no' => $x['trade_no'], 'plan' => $x['plan_name'], 'period' => $x['period'], 'kind' => $x['kind'], 'price' => (int)$x['price'],
+        out(['suspensions' => function_exists('secSuspendHistory') ? secSuspendHistory((int)$a['id']) : [], 'orders' => array_map(fn($x) => ['id' => (int)$x['id'], 'trade_no' => $x['trade_no'], 'plan' => $x['plan_name'], 'period' => $x['period'], 'kind' => $x['kind'], 'price' => (int)$x['price'],
                 'paid' => (int)$x['paid'], 'discount' => (int)($x['discount'] ?? 0), 'created_at' => iso($x['created_at'])], $o->fetchAll()),
             'invitees' => array_map(fn($x) => ['id' => (int)$x['id'], 'email' => $x['email'], 'plan' => $x['plan'], 'created_at' => iso($x['created_at'])], $iv->fetchAll()),
             'children' => ptChildrenOut((int)$a['id']), 'comms' => ptCommsOf((int)$a['id']),
@@ -137,7 +138,10 @@ function ptUsersAdminRoute(string $action, string $me): void {
                     db()->prepare('UPDATE pt_sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL')->execute([lnow(), $a['id']]);
                     if ($a['px_user_id']) db()->prepare('UPDATE px_users SET enabled = 0 WHERE id = ?')->execute([$a['px_user_id']]);
                     ptCommCancel((int)$a['id']); $n++; break;
+                case 'suspend': secSuspendOp($a, $in, $me); $n++; break;   // 2.37
+                case 'resume': if (!empty($a['susp_since'])) { secResume($a, $me, false, !array_key_exists('notify', $in) || !empty($in['notify'])); $n++; } break;
                 case 'unban':
+                    if (!empty($a['susp_since'])) { secResume($a, $me); $n++; break; }
                     if ($a['status'] === 'active') break;
                     db()->prepare("UPDATE pt_accounts SET status = 'active', ban_reason = NULL WHERE id = ?")->execute([$a['id']]);
                     if ($a['px_user_id']) db()->prepare('UPDATE px_users SET enabled = 1 WHERE id = ?')->execute([$a['px_user_id']]);
