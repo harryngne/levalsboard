@@ -26,6 +26,7 @@ class ClashMeta extends AbstractProtocol
         Server::TYPE_HTTP,
         Server::TYPE_MIERU,
         Server::TYPE_SNELL,
+        Server::TYPE_WIREGUARD,
     ];
 
     protected $protocolRequirements = [
@@ -197,6 +198,10 @@ class ClashMeta extends AbstractProtocol
                 array_push($proxy, self::buildMieru($item['password'], $item));
                 array_push($proxies, $item['name']);
             }
+            if ($item['type'] === Server::TYPE_WIREGUARD && data_get($item, 'protocol_settings.client_private_key')) {
+                array_push($proxy, self::buildWireguard($item));
+                array_push($proxies, $item['name']);
+            }
             if ($item['type'] === Server::TYPE_SNELL) {
                 array_push($proxy, self::buildSnell($item['password'], $item));
                 array_push($proxies, $item['name']);
@@ -254,6 +259,19 @@ class ClashMeta extends AbstractProtocol
         return $array;
     }
 
+    /** Levals WireGate™: node WireGuard của levals-node (khoá + địa chỉ khách do panel điền sẵn) */
+    public static function buildWireguard($server)
+    {
+        $ps = $server['protocol_settings'];
+        return array_filter([
+            'name' => $server['name'], 'type' => 'wireguard', 'server' => $server['host'], 'port' => $server['port'],
+            'ip' => data_get($ps, 'client_ip'), 'ipv6' => data_get($ps, 'client_ipv6'),
+            'private-key' => data_get($ps, 'client_private_key'), 'public-key' => data_get($ps, 'server_public_key'),
+            'mtu' => (int) data_get($ps, 'mtu', 1420), 'udp' => true, 'remote-dns-resolve' => true,
+            'dns' => array_values(array_filter(array_map('trim', explode(',', (string) data_get($ps, 'dns', '1.1.1.1'))))),
+        ], fn($v) => $v !== null && $v !== '' && $v !== []);
+    }
+
     public static function buildShadowsocks($password, $server)
     {
         $protocol_settings = $server['protocol_settings'];
@@ -308,7 +326,7 @@ class ClashMeta extends AbstractProtocol
                     $array['plugin-opts'] = array_filter([
                         'host' => $parsedOpts['host'] ?? null,
                         'password' => $parsedOpts['password'] ?? null,
-                        'version' => isset($parsedOpts['version']) ? (int) $parsedOpts['version'] : 2
+                        'version' => isset($parsedOpts['version']) ? (int) $parsedOpts['version'] : 3   // levals-node: ShadowTLS v3
                     ], fn($v) => $v !== null);
                     break;
 
@@ -324,6 +342,7 @@ class ClashMeta extends AbstractProtocol
                     $array['plugin-opts'] = $parsedOpts;
             }
         }
+        self::appendMultiplex($array, $protocol_settings);
         return $array;
     }
 
@@ -812,11 +831,12 @@ class ClashMeta extends AbstractProtocol
 
     protected static function appendMultiplex(&$array, $protocol_settings)
     {
+        if (($array['type'] ?? '') === 'vless' && !empty($array['flow'])) return;   // Vision không đi chung với mux
         if ($multiplex = data_get($protocol_settings, 'multiplex')) {
             if (data_get($multiplex, 'enabled')) {
                 $array['smux'] = array_filter([
                     'enabled' => true,
-                    'protocol' => data_get($multiplex, 'protocol', 'yamux'),
+                    'protocol' => data_get($multiplex, 'protocol', 'h2mux'),
                     'max-connections' => data_get($multiplex, 'max_connections'),
                     // 'min-streams' => data_get($multiplex, 'min_streams'),
                     // 'max-streams' => data_get($multiplex, 'max_streams'),

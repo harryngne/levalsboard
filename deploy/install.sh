@@ -225,7 +225,7 @@ stopasgroup=true
 killasgroup=true"
 
 SC=""; for c in supervisorctl /www/server/panel/pyenv/bin/supervisorctl; do command -v "$c" >/dev/null 2>&1 && { SC="$c"; break; }; done
-SCC=""; for f in /www/server/panel/plugin/supervisor/supervisor.conf /etc/supervisor/supervisord.conf /etc/supervisord.conf; do [ -f "$f" ] && { SCC="-c $f"; break; }; done
+SCC=""; for f in /www/server/panel/plugin/supervisor/supervisord.conf /www/server/panel/plugin/supervisor/supervisor.conf /etc/supervisor/supervisord.conf /etc/supervisord.conf; do [ -f "$f" ] && { SCC="-c $f"; break; }; done
 if [ -d "$PROF" ]; then echo "$INI" > "$PROF/$PROG.ini"
 elif [ -d /etc/supervisor/conf.d ]; then echo "$INI" > "/etc/supervisor/conf.d/$PROG.conf"
 else SC=""; fi

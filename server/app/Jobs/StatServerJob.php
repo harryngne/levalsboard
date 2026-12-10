@@ -17,6 +17,6 @@ class StatServerJob extends VpnJob
     public function handle(): void
     {
         $this->fresh();
-        pxStatServer($this->server, $this->data);
+        $this->once(fn() => pxStatServer($this->server, $this->data));   // thử lại không cộng trùng
     }
 }

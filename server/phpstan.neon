@@ -1,0 +1,21 @@
+# Levals VPN · phân tích tĩnh PHP (phpstan) — chạy trong CI (.github/workflows/ci.yml).
+# Mức 0: bắt hàm / lớp / phương thức không tồn tại, gọi sai số tham số, biến chưa định nghĩa chắc chắn…
+# (vd. lỗi vpnToMysql() bị xoá nhầm ở 2.25.2 sẽ bị chặn ngay khi push).
+parameters:
+    level: 0
+    paths:
+        - app
+        - routes
+        - config
+        - bootstrap/app.php
+    excludePaths:
+        analyse:
+            - app/Core/lang
+    tmpDir: storage/framework/phpstan
+    treatPhpDocTypesAsCertain: false
+    reportUnmatchedIgnoredErrors: false
+    ignoreErrors:
+        # config/auth.php giữ cấu hình mặc định của Laravel (provider Eloquent App\Models\User) — panel không dùng guard này
+        -
+            message: '#^Class App\\Models\\User not found\.$#'
+            path: config/auth.php

@@ -40,6 +40,12 @@ class VpnTickCommand extends Command
             } catch (Throwable) {
             }
 
+            // Levals PanelOTA™: tiến trình web bị tắt exec thì yêu cầu cập nhật được giao lại cho vòng CLI này
+            try {
+                app(\App\Services\PanelOtaService::class)->dispatchPending();
+            } catch (Throwable) {
+            }
+
             try {
                 $url = $root . restUrl('vpn_tick', ['t' => vpnTickToken()]);
                 $ctx = stream_context_create([

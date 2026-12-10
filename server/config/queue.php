@@ -73,6 +73,18 @@ return [
             'after_commit' => false,
         ],
 
+        // 2.25.3: kết nối riêng cho job ngắn (lưu lượng, thống kê, thông báo). retry_after của 'redis' là 7 giờ cho việc nặng,
+        // nên job ngắn có worker bị giết giữa chừng phải chờ 7 giờ mới chạy lại (rồi báo MaxAttemptsExceededException).
+        // Cùng kết nối Redis và cùng tên hàng đợi → chỉ đổi thời gian giữ chỗ khi worker Horizon lấy job, không đổi nơi đẩy job.
+        'redis_fast' => [
+            'driver' => 'redis',
+            'connection' => env('REDIS_QUEUE_CONNECTION', 'default'),
+            'queue' => env('REDIS_QUEUE', 'default'),
+            'retry_after' => (int) env('REDIS_FAST_QUEUE_RETRY_AFTER', 150),   // > timeout lớn nhất của job ngắn (60 s)
+            'block_for' => null,
+            'after_commit' => false,
+        ],
+
         'deferred' => [
             'driver' => 'deferred',
         ],

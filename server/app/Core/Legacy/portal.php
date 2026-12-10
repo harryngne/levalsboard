@@ -375,7 +375,12 @@ function ptMe(): ?array {
     return $rq['pt_me'] = $a;
 }
 function ptRequire(): array { if (!ptOn()) fail('Cổng khách hàng đang tắt.', 404); $a = ptMe(); if (!$a) out(['error' => 'Bạn cần đăng nhập.', 'code' => 'pt_auth'], 401); return $a; }
-function ptBanned(array $a): void { if ($a['status'] !== 'active') out(['error' => 'Tài khoản đã bị khoá' . ($a['ban_reason'] ? ': ' . $a['ban_reason'] : '.'), 'code' => 'banned'], 403); }
+function ptBanned(array $a): void {
+    if (($a['status'] ?? '') === 'suspended' && function_exists('secSuspendSweep')) {   // 2.37: tạm ngưng có thời hạn — hết giờ thì mở luôn
+        if (secSuspendSweep((int)$a['id'])) return;
+        out(['error' => 'Tài khoản đang tạm ngưng ' . secSuspText($a['susp_until'] ?? null) . '.' . (!empty($a['susp_reason']) ? ' Lý do: ' . $a['susp_reason'] : ''), 'code' => 'suspended', 'until' => iso($a['susp_until'] ?? null)], 403);
+    }
+    if ($a['status'] !== 'active') out(['error' => 'Tài khoản đã bị khoá' . ($a['ban_reason'] ? ': ' . $a['ban_reason'] : '.'), 'code' => 'banned'], 403); }
 function ptLogin(array $a, string $via, ?int $linkId = null): never {
     if (function_exists('plugin_action')) plugin_action('user.login.before', ['account' => $a, 'email' => $a['email'] ?? '', 'via' => $via, 'ip' => clientIp()]);
     ptBanned($a);
@@ -386,9 +391,10 @@ function ptLogin(array $a, string $via, ?int $linkId = null): never {
     $isNew = !(int)$known->fetchColumn() && (int)db()->query('SELECT COUNT(*) FROM pt_sessions WHERE account_id = ' . (int)$a['id'])->fetchColumn() > 0;
     db()->prepare('INSERT INTO pt_sessions (account_id, sid_hash, ua, ip, place, created_at, last_seen, link_id) VALUES (?,?,?,?,?,?,?,?)')->execute([$a['id'], hash('sha256', $sid), $ua, clientIp(), $place ?: null, lnow(), lnow(), $linkId]);
     db()->prepare('UPDATE pt_accounts SET last_login_at = ? WHERE id = ?')->execute([lnow(), $a['id']]);
+    $newPlace = function_exists('secLoginLog') ? secLoginLog($a, true, $via) : false;   // 2.37: lịch sử đăng nhập + cảnh báo nơi lạ
     $_SESSION['pt'] = ['id' => (int)$a['id'], 'sid' => $sid];
     $_SESSION['csrf'] = bin2hex(random_bytes(16));   // 2.3.2: mã CSRF mới sau khi đăng nhập (OWASP: đổi token khi đổi mức xác thực)
-    if ($isNew && (int)$a['notify_login']) ptNotify($a, 'login', 'Đăng nhập từ thiết bị mới', 'Thiết bị: ' . deviceName($ua) . "\nIP: " . clientIp() . ($place ? "\nVị trí: $place" : '') . "\nCách đăng nhập: $via\nThời gian: " . gmdate('H:i d/m/Y') . " (UTC)\n\nNếu không phải bạn, hãy đổi mật khẩu và đăng xuất các thiết bị lạ ngay.");
+    if ($isNew && !$newPlace && (int)$a['notify_login']) ptNotify($a, 'login', 'Đăng nhập từ thiết bị mới', 'Thiết bị: ' . deviceName($ua) . "\nIP: " . clientIp() . ($place ? "\nVị trí: $place" : '') . "\nCách đăng nhập: $via\nThời gian: " . gmdate('H:i d/m/Y') . " (UTC)\n\nNếu không phải bạn, hãy đổi mật khẩu và đăng xuất các thiết bị lạ ngay.");
     if (function_exists('plugin_action')) { try { plugin_action('user.login.after', $a); } catch (\Throwable $pe) { error_log('[plugin] user.login.after: ' . $pe->getMessage()); } }
     out(['ok' => true, 'csrf' => $_SESSION['csrf']]);
 }
@@ -522,7 +528,7 @@ function ptState(array $a): array {
         'plan' => $plan ? ['id' => $plan['id'], 'name' => $plan['name'], 'renew' => $plan['renew'], 'currency' => $plan['currency'], 'plan_currency' => $plan['plan_currency'], 'prices' => $plan['prices'], 'currency_prices' => $plan['currency_prices'], 'addon_gb' => $plan['addon_gb']] : null, 'period' => $a['last_period'],
         'expired_at' => $exp ? gmdate('Y-m-d\TH:i:s\Z', $exp) : null, 'expired' => $exp !== null && $exp <= time(),
         'transfer' => $u['transfer_enable'], 'u' => $u['u'], 'd' => $u['d'], 'next_reset' => $next, 'reset_day' => $u['reset_day'], 'addon' => (int)($u['addon'] ?? 0),
-        'device_limit' => $u['device_limit'], 'speed_limit' => $u['speed_limit'], 'tcp_limit' => (int)($u['tcp_limit'] ?? 0), 'sub' => pxSubUrl($u['token']), 'sub_name' => pxSubName()] + ptLive($u);
+        'device_limit' => $u['device_limit'], 'speed_limit' => $u['speed_limit'], 'tcp_limit' => (int)($u['tcp_limit'] ?? 0), 'sub' => pxSubUrl($u['token']), 'sub_name' => pxSubName(), 'xray_sudoku' => ptXraySudokuUrl($u)] + ptLive($u);
 }
 /** 11.45 → 11.46: thiết bị đang online (+ app / hệ điều hành, IP đã chặn) */
 function ptLive(array $u): array { return pxDevicesOut($u) + ['my_ip' => clientIp()]; }
@@ -1367,6 +1373,7 @@ function ptAccOut(array $a): array {
         'telegram' => $a['tg_id'] ? ($a['tg_name'] ?: 'Telegram') : null, 'google' => (bool)$a['google_sub'], 'apple' => (bool)($a['apple_sub'] ?? null), 'two_factor' => function_exists('ptHas2fa') && ptHas2fa($a), 'remind_checkin' => (bool)($a['remind_checkin'] ?? 1), 'has_password' => $a['pass_hash'] !== null,
         'created_at' => iso($a['created_at']), 'unread' => (int)$c->fetchColumn(), 'role' => $a['role'] ?? 'user', 'withdraw_lock' => (bool)($a['withdraw_lock'] ?? false), 'totp_on' => !empty($a['totp_on']), 'passkey_on' => function_exists('ptPasskeys') && (bool)ptPasskeys((int)$a['id']), 'cashable' => min((int)$a['balance'], max(0, (int)($a['cashable'] ?? 0))),
         'admin_url' => ($a['role'] ?? 'user') === 'admin' ? '/' . adminPath() : null,
+        'suspension' => function_exists('secSuspendOut') ? secSuspendOut($a) : null,   // 2.37
         'pending_topups' => (int)(function () use ($a) { $p = db()->prepare("SELECT COUNT(*) FROM pt_topups WHERE account_id = ? AND status = 'pending'"); $p->execute([$a['id']]); return $p->fetchColumn(); })(),
         'cart_count' => (int)(function () use ($a) { try { $p = db()->prepare('SELECT COALESCE(SUM(qty),0) FROM pt_cart WHERE account_id = ?'); $p->execute([$a['id']]); return $p->fetchColumn(); } catch (\Throwable $e) { return 0; } })()];   // giỏ hàng shop (badge)
 }
@@ -1645,7 +1652,7 @@ function portalRoute(string $action): void {
         ptRate('login:' . clientIp(), 12); ptRate('loginm:' . $email, 8);
         ptCaptcha(true);
         $a = ptAccByEmail($email);
-        if (!$a || $a['pass_hash'] === null || !ptPassCheck($a, $pass)) { usleep(random_int(150000, 350000)); fail('Email hoặc mật khẩu không đúng.', 401); }
+        if (!$a || $a['pass_hash'] === null || !ptPassCheck($a, $pass)) { if (function_exists('secLoginLog')) secLoginLog($a ?: null, false, 'mật khẩu', $email); usleep(random_int(150000, 350000)); fail('Email hoặc mật khẩu không đúng.', 401); }
         // 11.22: bỏ tích "Ghi nhớ đăng nhập" → cookie phiên hết khi đóng trình duyệt (Octane tách config theo từng request)
         if (array_key_exists('remember', input()) && empty(input()['remember'])) config(['session.expire_on_close' => true]);
         ptLogin($a, 'mật khẩu');
@@ -2013,6 +2020,9 @@ function portalRoute(string $action): void {
         unset($_SESSION['pt']);
         out(['ok' => true]);
 
+    case 'pt_login_history':   // 2.37: lịch sử đăng nhập của chính khách
+        $a = ptRequire(); session_write_close_compat(); secPortalLoginHistory($a);
+
     case 'pt_devices':
         $a = ptRequire(); session_write_close_compat();
         $s = db()->prepare('SELECT * FROM pt_sessions WHERE account_id = ? AND revoked_at IS NULL ORDER BY last_seen DESC LIMIT 50'); $s->execute([$a['id']]);
@@ -2164,7 +2174,7 @@ function portalAdminRoute(string $action): void {
         session_write_close_compat();
         $pa = ptMe(); $owner = $pa ? vpnOwner($pa) : false;
         out(['kind' => 'portal', 'owner' => $owner, 'name' => (string)($pa['email'] ?? ''), 'csrf' => (string)($_SESSION['csrf'] ?? ''),
-            'portal' => ptOn() ? ptUrl() : null, 'portal_admin' => $pa !== null && ($pa['role'] ?? '') === 'admin', 'admin_path' => adminPath(), 'title' => ptTitle(), 'logo' => ptAssetUrl('logo') ?: null, 'version' => (string)config('app.version')]);
+            'portal' => ptOn() ? ptUrl() : null, 'portal_admin' => $pa !== null && ($pa['role'] ?? '') === 'admin', 'admin_path' => adminPath(), 'title' => ptTitle(), 'logo' => ptAssetUrl('logo') ?: null, 'version' => (string)config('app.version'), 'perms' => function_exists('secPermsOf') ? secPermsOf($pa) : null]);
 
     case 'admin_pt':
         session_write_close_compat();
@@ -2406,12 +2416,19 @@ function portalAdminRoute(string $action): void {
                 if ($a['px_user_id']) db()->prepare('UPDATE px_users SET reset_day = ?, reset_month = ? WHERE id = ?')->execute([max(0, min(28, (int)($in['day'] ?? 0))), max(0, min(12, (int)($in['month'] ?? 0))), $a['px_user_id']]);
                 break;
             case 'ban':
+                if (!empty($a['susp_since'])) secResume(['susp_comp' => 0] + $a, (string)$me, false, false);   // khoá vĩnh viễn thay cho tạm ngưng
                 db()->prepare("UPDATE pt_accounts SET status = 'banned', ban_reason = ? WHERE id = ?")->execute([lstr('reason', 200) ?: null, $a['id']]);
                 db()->prepare('UPDATE pt_sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL')->execute([lnow(), $a['id']]);
                 if ($a['px_user_id']) db()->prepare('UPDATE px_users SET enabled = 0 WHERE id = ?')->execute([$a['px_user_id']]);
                 ptCommCancel((int)$a['id']);
                 adminLog('portal', "khoá khách {$a['email']}"); break;
+            case 'suspend': secSuspendOp($a, $in, (string)$me); break;   // 2.37: tạm ngưng theo thời gian
+            case 'resume':
+                if (empty($a['susp_since'])) fail('Khách này không bị tạm ngưng.');
+                $bonus = secResume($a, (string)$me, false, !array_key_exists('notify', $in) || !empty($in['notify']));
+                out(['ok' => true, 'bonus' => $bonus]);
             case 'unban':
+                if (!empty($a['susp_since'])) { secResume($a, (string)$me); break; }
                 db()->prepare("UPDATE pt_accounts SET status = 'active', ban_reason = NULL WHERE id = ?")->execute([$a['id']]);
                 if ($a['px_user_id']) db()->prepare('UPDATE px_users SET enabled = 1 WHERE id = ?')->execute([$a['px_user_id']]);
                 adminLog('portal', "mở khoá khách {$a['email']}"); break;
@@ -2485,6 +2502,9 @@ function portalAdminRoute(string $action): void {
         adminLog('portal', 'gán gói ' . $plan['name'] . " ($period) cho {$a['email']} — " . ($mode === 'paid' ? 'đã thu ngoài' : 'trừ ví') . ' ' . ptMoney($amount));
         out(['ok' => true, 'order' => $o]);
 
+    case 'admin_pt_search':   // Levals QuickFind™ (2.32): ô tìm nhanh Ctrl+K — khách, người dùng proxy, đơn / nạp tiền, node, ticket
+        requireAdmin(); session_write_close_compat();
+        out(['results' => ptAdminSearch((string)($_GET['q'] ?? ''))]);
     case 'admin_pt_orders':   // 11.28: danh sách đơn toàn trang (tìm mã đơn / email, lọc loại, phân trang)
         session_write_close_compat();
         $q = trim((string)($_GET['q'] ?? '')); $kind = (string)($_GET['kind'] ?? ''); $page = max(1, (int)($_GET['page'] ?? 1)); $per = 30; $w = []; $args = [];
@@ -2765,3 +2785,40 @@ function portalAdminRoute(string $action): void {
     }
     fail('Không có thao tác này.', 404);
 }
+
+
+/** Levals QuickFind™: tìm nhanh toàn trang quản trị (mỗi nhóm tối đa 6 kết quả). Mỗi kết quả mang `h` (mục cần mở) và `q`
+ *  (từ khoá điền sẵn vào ô tìm của mục đó) để giao diện nhảy thẳng tới đúng chỗ. */
+function ptAdminSearch(string $q): array {
+    $q = trim(mb_substr($q, 0, 100));
+    if (mb_strlen($q) < 2 && !ctype_digit($q)) return [];
+    $like = '%' . strtr($q, ['!' => '!!', '%' => '!%', '_' => '!_']) . '%';   // ESCAPE '!' — chạy giống nhau trên MySQL và SQLite
+    $id = ctype_digit($q) ? (int)$q : -1;
+    $out = [];
+    $run = function (string $sql, array $args) { try { $s = db()->prepare($sql); $s->execute($args); return $s->fetchAll(); } catch (\Throwable $e) { return []; } };
+    foreach ($run("SELECT id, email, tg_name FROM pt_accounts WHERE id = ? OR email LIKE ? ESCAPE '!' OR tg_name LIKE ? ESCAPE '!' ORDER BY id DESC LIMIT 6", [$id, $like, $like]) as $r)
+        $out[] = ['kind' => 'account', 'title' => (string)($r['email'] ?: ('@' . $r['tg_name'])), 'sub' => '#' . $r['id'] . ($r['tg_name'] ? ' · @' . $r['tg_name'] : ''), 'h' => 'portal/accounts', 'q' => (string)($r['email'] ?: $r['id'])];
+    foreach ($run("SELECT id, name, uuid, note FROM px_users WHERE id = ? OR name LIKE ? ESCAPE '!' OR uuid LIKE ? ESCAPE '!' OR token = ? OR note LIKE ? ESCAPE '!' ORDER BY id DESC LIMIT 6", [$id, $like, $like, $q, $like]) as $r)
+        $out[] = ['kind' => 'pxuser', 'title' => (string)$r['name'], 'sub' => '#' . $r['id'] . ' · ' . substr((string)$r['uuid'], 0, 13) . '…' . ($r['note'] ? ' · ' . mb_substr((string)$r['note'], 0, 40) : ''), 'h' => 'proxy/users', 'q' => (string)$r['uuid']];
+    foreach ($run("SELECT o.trade_no, o.plan_name, o.paid, a.email FROM pt_orders o LEFT JOIN pt_accounts a ON a.id = o.account_id WHERE o.trade_no LIKE ? ESCAPE '!' ORDER BY o.id DESC LIMIT 6", [$like]) as $r)
+        $out[] = ['kind' => 'order', 'title' => (string)$r['trade_no'], 'sub' => trim((string)$r['plan_name'] . ' · ' . (string)$r['email'], ' ·'), 'h' => 'portal/orders', 'q' => (string)$r['trade_no']];
+    foreach ($run("SELECT t.code, t.amount, t.status, a.email FROM pt_topups t LEFT JOIN pt_accounts a ON a.id = t.account_id WHERE t.code LIKE ? ESCAPE '!' ORDER BY t.id DESC LIMIT 4", [$like]) as $r)
+        $out[] = ['kind' => 'topup', 'title' => (string)$r['code'], 'sub' => trim((string)$r['status'] . ' · ' . (string)$r['email'], ' ·'), 'h' => 'portal/accounts', 'q' => (string)($r['email'] ?? '')];   // mở khách đã nạp
+    foreach ($run("SELECT id, name, host FROM px_nodes WHERE id = ? OR name LIKE ? ESCAPE '!' OR host LIKE ? ESCAPE '!' ORDER BY sort, id LIMIT 6", [$id, $like, $like]) as $r)
+        $out[] = ['kind' => 'node', 'title' => (string)$r['name'], 'sub' => '#' . $r['id'] . ' · ' . (string)$r['host'], 'h' => 'proxy/nodes', 'q' => (string)$r['name']];
+    foreach ($run("SELECT t.id, t.subject, t.status, a.email FROM pt_tickets t LEFT JOIN pt_accounts a ON a.id = t.account_id WHERE t.id = ? OR t.subject LIKE ? ESCAPE '!' ORDER BY t.id DESC LIMIT 4", [$id, $like]) as $r)
+        $out[] = ['kind' => 'ticket', 'title' => '#' . $r['id'] . ' ' . (string)$r['subject'], 'sub' => trim((string)$r['status'] . ' · ' . (string)$r['email'], ' ·'), 'h' => 'portal/tickets', 'q' => (string)$r['id']];
+    return $out;
+}
+
+/** Levals SudokuMask™ (2.36): link cấu hình Xray cho node Sudoku của khách — null khi khách không có node nào bật Sudoku */
+function ptXraySudokuUrl(array $u): ?string {
+    try {
+        foreach (pxUserServers($u) as $sv) if (!empty($sv['protocol_settings']['sudoku_mask']['enabled'])) {
+            $url = pxSubUrl($u['token']);
+            return $url . (str_contains($url, '?') ? '&' : '?') . 'flag=xray';
+        }
+    } catch (\Throwable $e) {}
+    return null;
+}
+

@@ -25,6 +25,8 @@ class NodeWorker
     private const MAX_PACKAGE_BYTES = 262144; // giới hạn 256 KB cho mỗi bản tin WS từ node (chống bơm tràn RAM)
     private const AUTH_FAIL_LIMIT = 10;       // tối đa 10 lần sai xác thực / 60 giây trên mỗi IP
     private const AUTH_BAN_SECS = 600;        // khoá tạm IP 10 phút khi vượt ngưỡng dò token
+    private const SSH_MAX_SESSIONS = 16;      // tối đa 16 phiên WebSSH đồng thời
+    private static int $sshSessions = 0;      // số phiên WebSSH đang mở
 
     private Worker $worker;
     /** @var array<string, array{cnt:int, window:int, ban_until:int}> */
@@ -291,9 +293,113 @@ class NodeWorker
     {
         self::fresh();
         try {
+            if (!empty($params['ssh'])) { $this->authenticateSsh($conn, $params); return; }
             if (setting('px_ws_on', '1') === '0') { $conn->close(json_encode(['event' => 'error', 'data' => ['message' => 'websocket disabled']])); return; }
-            if (!empty($params['machine_id'])) $this->authenticateMachine($conn, $params); else $this->authenticateNode($conn, $params);
+            if (!empty($params['machine_id'])) $this->authenticateMachine($conn, $params);
+            else $this->authenticateNode($conn, $params);
         } catch (\Throwable $e) { self::log('auth lỗi: ' . $e->getMessage()); $conn->close(json_encode(['event' => 'error', 'data' => ['message' => 'server error']])); }
+    }
+
+    private static function sendSshControl(TcpConnection $conn, array $payload): void
+    {
+        $prev = $conn->websocketType ?? \Workerman\Protocols\Websocket::BINARY_TYPE_BLOB;
+        $conn->websocketType = \Workerman\Protocols\Websocket::BINARY_TYPE_BLOB;
+        $conn->send(json_encode($payload, JSON_UNESCAPED_UNICODE));
+        $conn->websocketType = $prev;
+    }
+
+    private static function sendSshBinary(TcpConnection $conn, string $raw): void
+    {
+        if ($raw === '') return;
+        $prev = $conn->websocketType ?? \Workerman\Protocols\Websocket::BINARY_TYPE_BLOB;
+        $conn->websocketType = \Workerman\Protocols\Websocket::BINARY_TYPE_ARRAYBUFFER;
+        $conn->send($raw);
+        $conn->websocketType = $prev;
+    }
+
+    private function cleanupSsh(TcpConnection $conn): void
+    {
+        if (isset($conn->sshTimer)) {
+            Timer::del($conn->sshTimer);
+            $conn->sshTimer = null;
+        }
+        if (!empty($conn->sshProc)) {
+            /** @var SshProcess $p */
+            $p = $conn->sshProc;
+            $conn->sshProc = null;
+            try { $p->close(); } catch (\Throwable $e) {}
+            if (self::$sshSessions > 0) self::$sshSessions--;
+            self::log('WebSSH đóng (' . self::$sshSessions . ' phiên còn mở)');
+        }
+    }
+
+    /** WebSSH (Levals tự phát triển): token admin một-lần → mỗi phiên chạy trong một tiến trình con riêng (SshProcess),
+     *  nên bắt tay/đăng nhập SSH chậm không bao giờ làm đứng vòng lặp sự kiện của ws-server (kết nối node vẫn chạy mượt).
+     *  Output PTY đi bằng khung WebSocket nhị phân (không đứt 1007 khi tách ký tự UTF-8), điều khiển bằng JSON văn bản. */
+    private function authenticateSsh(TcpConnection $conn, array $params): void
+    {
+        $clientIp = (string)($params['__ip'] ?? '');
+        $failSsh = function (string $msg) use ($conn) {
+            try { self::sendSshControl($conn, ['event' => 'error', 'data' => ['message' => $msg]]); } catch (\Throwable $e) {}
+            Timer::add(0.15, function () use ($conn) { try { $conn->close(); } catch (\Throwable $e) {} }, [], false);
+        };
+        $creds = function_exists('pxSshResolveToken') ? pxSshResolveToken((string)($params['ssh'] ?? '')) : null;
+        if (!$creds) { $this->recordAuthFail($clientIp); $failSsh('Token phiên SSH không hợp lệ hoặc đã hết hạn — hãy bấm Kết nối lại.'); return; }
+        if (self::$sshSessions >= self::SSH_MAX_SESSIONS) { $failSsh('Đã đạt giới hạn ' . self::SSH_MAX_SESSIONS . ' phiên SSH đồng thời.'); return; }
+        if (($creds['host'] ?? '') === '') { $failSsh('Chưa cấu hình địa chỉ host SSH.'); return; }
+        unset($this->authFails[$clientIp]);
+
+        $cols = max(20, min(500, (int)($params['cols'] ?? 80) ?: 80));
+        $rows = max(5, min(200, (int)($params['rows'] ?? 24) ?: 24));
+        try {
+            $proc = SshProcess::start($creds, $cols, $rows);
+        } catch (\Throwable $e) {
+            self::log('WebSSH lỗi: ' . $e->getMessage());
+            $failSsh($e->getMessage());
+            return;
+        }
+        $conn->sshProc = $proc;
+        $conn->sshReady = false;
+        $conn->sshLastKeepalive = time();
+        self::$sshSessions++;
+        $label = "{$creds['user']}@{$creds['host']}";
+
+        $proc->onReady = function () use ($conn, $creds, $label, $cols, $rows, $clientIp) {
+            $conn->sshReady = true;
+            self::sendSshControl($conn, ['event' => 'ssh.ready', 'data' => ['host' => $creds['host'], 'user' => $creds['user'], 'name' => $creds['name'] ?? '']]);
+            self::log("WebSSH mở tới {$label} ({$cols}x{$rows}) — {$clientIp}");
+        };
+        $proc->onData = function (string $d) use ($conn) { self::sendSshBinary($conn, $d); };
+        $proc->onError = function (string $msg) use ($conn, $failSsh, $label) {
+            self::log("WebSSH lỗi {$label}: {$msg}");
+            $this->cleanupSsh($conn);
+            $failSsh($msg);
+        };
+        $proc->onClosed = function () use ($conn) {
+            $wasReady = !empty($conn->sshReady);
+            $this->cleanupSsh($conn);
+            try {
+                self::sendSshControl($conn, $wasReady
+                    ? ['event' => 'ssh.closed', 'data' => []]
+                    : ['event' => 'error', 'data' => ['message' => 'Tiến trình WebSSH kết thúc bất ngờ — hãy thử Kết nối lại.']]);
+            } catch (\Throwable $e) {}
+            Timer::add(0.1, function () use ($conn) { try { $conn->close(); } catch (\Throwable $e) {} }, [], false);
+        };
+
+        $startedAt = time();
+        // Hẹn giờ nhẹ: chặn phiên treo khi đăng nhập (>25 s) + nhịp giữ sống 35 s chống Cloudflare/NAT cắt WS nhàn rỗi
+        $conn->sshTimer = Timer::add(1, function () use ($conn, $startedAt, $failSsh) {
+            if (empty($conn->sshProc)) return;
+            $now = time();
+            if (empty($conn->sshReady)) {
+                if ($now - $startedAt > 25) { $this->cleanupSsh($conn); $failSsh('Quá thời gian chờ đăng nhập SSH (25 giây).'); }
+                return;
+            }
+            if ($now - (int)($conn->sshLastKeepalive ?? 0) >= 35) {
+                $conn->sshLastKeepalive = $now;
+                try { self::sendSshControl($conn, ['event' => 'ssh.ping', 'ts' => $now]); } catch (\Throwable $e) {}
+            }
+        });
     }
 
     private function authenticateNode(TcpConnection $conn, array $params): void
@@ -310,6 +416,12 @@ class NodeWorker
         }
         $nodeTok = (string)($node['node_token'] ?? '');
         $isMaster = ($token !== '' && (($serverToken !== '' && hash_equals($serverToken, $token)) || ($nodeTok !== '' && hash_equals($nodeTok, $token))));
+        // levals-node chế độ machine mở WS theo từng node bằng token của MÁY (REST thì đi pxMachineApi). Trước đây token máy
+        // bị coi là giấy phép sai → "invalid token", WS không bao giờ nối được và IP node còn bị tính lỗi xác thực tới mức bị khoá.
+        if (!$isMaster && $token !== '' && ($mid = (int)($node['machine_id'] ?? 0)) && function_exists('pxMachine')) {
+            $mach = pxMachine($mid);
+            if ($mach && (string)($mach['token'] ?? '') !== '' && hash_equals((string)$mach['token'], $token)) $isMaster = true;
+        }
         if (!$isMaster) {
             $this->recordAuthFail($clientIp);
             $conn->close(json_encode(['event' => 'error', 'data' => ['message' => 'invalid token']]));
@@ -323,7 +435,7 @@ class NodeWorker
         Cache::put("node_ws_alive:{$nodeId}", true, 86400);
         // 2.0.9: KHÔNG xoá px_alive khi nối (Xboard có clearAllNodeDevices) — Xboard-Node chỉ báo IP khi danh sách đổi,
         // xoá đi thì thiết bị đang dùng biến mất cho tới khi khách đổi IP. Bản ghi cũ tự hết hạn qua "online" trong /report.
-        pxTouch($node, true);
+        pxTouch($node, true, $ua, $clientIp);
         Cache::put('vpn:ws:nodes', NodeRegistry::getConnectedNodeIds(), 120);
         $conn->send(json_encode(['event' => 'auth.success', 'data' => ['node_id' => $nodeId]]));
         NodeEventHandlers::pushFullSync($conn, $node);
@@ -333,6 +445,7 @@ class NodeWorker
     private function authenticateMachine(TcpConnection $conn, array $params): void
     {
         $clientIp = (string)($params['__ip'] ?? '');
+        $ua = (string)($params['__ua'] ?? '');
         $machineId = (int)($params['machine_id'] ?? 0); $token = (string)($params['token'] ?? '');
         $m = function_exists('pxMachine') ? pxMachine($machineId) : null;
         if (!$m || $token === '' || !hash_equals((string)$m['token'], $token)) {
@@ -347,13 +460,26 @@ class NodeWorker
         NodeRegistry::addMachine($machineId, $conn);
         foreach ($nodeIds as $id) { NodeRegistry::add($id, $conn); Cache::put("node_ws_alive:{$id}", true, 86400); }
         $conn->machineId = $machineId; $conn->machineNodeIds = $nodeIds;
+        // levals-node ở chế độ machine cũng cần cấu hình native (block_ips, sniffing, desync…) — trước đây thiếu cờ này
+        // nên lần đồng bộ đầu gửi cấu hình kiểu Xboard rồi vài giây sau tick lại gửi bản native (băm khác) → nạp cấu hình 2 lần.
+        $conn->isNative = stripos($ua, 'levals-node') !== false;
         $conn->send(json_encode(['event' => 'auth.success', 'data' => ['machine_id' => $machineId, 'node_ids' => $nodeIds]]));
-        foreach ($nodeIds as $id) if ($n = pxNode($id)) NodeEventHandlers::pushFullSync($conn, $n);
+        foreach ($nodeIds as $id) if ($n = pxNode($id)) { pxTouch($n, true, $ua, $clientIp); if ($conn->isNative) $n['__is_native'] = true; NodeEventHandlers::pushFullSync($conn, $n); }
         self::log("Machine#{$machineId} connected, nodes: " . implode(',', $nodeIds));
     }
 
     public function onMessage(TcpConnection $conn, $data): void
     {
+        // WebSSH: phiên terminal — chỉ bắt gói điều khiển nội bộ (ssh.resize / ssh.pong), còn lại đẩy nguyên vẹn vào shell.
+        if (!empty($conn->sshProc)) {
+            $s = (string)$data;
+            if ($s !== '' && $s[0] === '{' && strlen($s) <= 512 && ($j = json_decode($s, true)) && isset($j['event']) && in_array($j['event'], ['ssh.resize', 'ssh.pong'], true)) {
+                if ($j['event'] === 'ssh.resize') $conn->sshProc->resize((int)($j['cols'] ?? 80), (int)($j['rows'] ?? 24));
+                return;
+            }
+            $conn->sshProc->input($s);
+            return;
+        }
         $msg = json_decode((string)$data, true);
         if (!is_array($msg)) return;
         $event = (string)($msg['event'] ?? '');
@@ -376,6 +502,10 @@ class NodeWorker
 
     public function onClose(TcpConnection $conn): void
     {
+        if (!empty($conn->sshProc) || isset($conn->sshTimer)) {
+            $this->cleanupSsh($conn);
+            return;
+        }
         $ids = !empty($conn->machineNodeIds) ? $conn->machineNodeIds : (!empty($conn->nodeId) ? [(int)$conn->nodeId] : []);
         if (!$ids) return;
         self::fresh();

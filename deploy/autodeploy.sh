@@ -14,34 +14,49 @@ export PATH="/www/server/php/84/bin:/www/server/php/83/bin:/usr/local/bin:/usr/b
 exec 8>/run/levalsboard-autodeploy.lock; flock -n 8 || exit 0
 log(){ echo "$(date '+%F %T') $*"; }
 WEBUSER=${WEBUSER:-$(id -u www >/dev/null 2>&1 && echo www || echo www-data)}
-# Cài mới ghi PHP_BIN + HTTP_MODE vào env; cài cũ (không có) → mặc định Octane + FrankenPHP để giữ tương thích ngược.
 HTTP_MODE=${HTTP_MODE:-octane}
 if [ -n "${PHP_BIN:-}" ]; then PHPRUN="$PHP_BIN"; else F="$APP/bin/frankenphp"; [ -x "$F" ] || F="$SRV/frankenphp"; PHPRUN="$F php-cli"; fi
 
 timeout 90 git -C "$REPO" fetch -q origin "$BRANCH" 2>&1 || { log "git fetch failed"; exit 1; }
 NEW=$(git -C "$REPO" rev-parse "origin/$BRANCH")
 CUR=$(cat "$STATE/deployed" 2>/dev/null || true)
+OTA_META="$SRV/storage/app/vpn/ota/installed.json"
+if [ -f "$OTA_META" ] && [ "${1:-}" != "--force" ]; then
+  if grep -q "\"commit\":\"$NEW\"" "$OTA_META" 2>/dev/null; then
+    echo "$NEW" > "$STATE/deployed"; exit 0
+  fi
+  if grep -q "\"locked_against\":\"$NEW\"" "$OTA_META" 2>/dev/null; then
+    exit 0
+  fi
+fi
 [ "$NEW" = "$CUR" ] && [ "${1:-}" != "--force" ] && exit 0
 [ "$NEW" = "$(cat "$STATE/failed" 2>/dev/null || true)" ] && [ "${1:-}" != "--force" ] && exit 0
 git -C "$REPO" reset -q --hard "$NEW" || exit 1
 log "== deploying ${NEW:0:8}: $(git -C "$REPO" log -1 --format=%s | cut -c1-60)"
 
 SC=""; for c in supervisorctl /www/server/panel/pyenv/bin/supervisorctl /usr/bin/supervisorctl; do command -v "$c" >/dev/null 2>&1 && { SC="$c"; break; }; done
-SCC=""; for f in /www/server/panel/plugin/supervisor/supervisor.conf /etc/supervisor/supervisord.conf /etc/supervisord.conf; do [ -f "$f" ] && { SCC="-c $f"; break; }; done
+SCC=""
+if [ -n "$SC" ]; then
+  _confs=$( { ps -eo args= 2>/dev/null | grep '[s]upervisord' | grep -oE -- '-c[ =]*[^ ]+' | sed 's/^-c[ =]*//'; printf '%s\n' /www/server/panel/plugin/supervisor/supervisord.conf /www/server/panel/plugin/supervisor/supervisor.conf /etc/supervisor/supervisord.conf /etc/supervisord.conf; } | awk 'NF && !seen[$0]++' )
+  while IFS= read -r f; do
+    [ -n "$f" ] && [ -f "$f" ] || continue
+    if $SC -c "$f" status 2>/dev/null | awk -v p="$PROG" '$1==p || index($1,p":")==1{ok=1} END{exit !ok}'; then SCC="-c $f"; log "supervisord: $f"; break; fi
+  done <<EOF
+$_confs
+EOF
+fi
 restart_app(){
-  if [ -z "$SC" ] || ! $SC $SCC status 2>/dev/null | grep -q "^$PROG"; then
-    if command -v systemctl >/dev/null && systemctl list-unit-files "$PROG.service" 2>/dev/null | grep -q "$PROG"; then systemctl restart "$PROG"; return $?; fi
+  if [ -z "$SCC" ] && command -v systemctl >/dev/null && systemctl list-unit-files "$PROG.service" 2>/dev/null | grep -q "$PROG"; then systemctl restart "$PROG"; return $?; fi
+  if [ -n "$SC" ] && [ -n "$SCC" ]; then
+    local names; names=$($SC $SCC status 2>/dev/null | awk -v p="$PROG" '$1 == p || index($1, p ":") == 1 {print $1}')
+    if [ -n "$names" ]; then for n in $names; do $SC $SCC restart "$n" >/dev/null 2>&1 || $SC $SCC start "$n" >/dev/null 2>&1; done; return 0; fi
   fi
-  [ -z "$SC" ] && { log "supervisorctl not found"; return 1; }
-  local names; names=$($SC $SCC status 2>/dev/null | awk -v p="$PROG" '$1 == p || index($1, p ":") == 1 {print $1}')
-  [ -z "$names" ] && { log "supervisor program $PROG not found"; return 1; }
-  for n in $names; do $SC $SCC restart "$n" >/dev/null 2>&1 || $SC $SCC start "$n" >/dev/null 2>&1; done
+  if pgrep -f "$SRV/vpn.php" >/dev/null 2>&1; then log "restart via SIGTERM vpn.php"; pkill -TERM -f "$SRV/vpn.php"; return 0; fi
+  log "restart failed: supervisor program $PROG not found"; return 1
 }
 healthy(){
   local i code
   if [ "$HTTP_MODE" = "fpm" ]; then
-    # Chế độ php-fpm: không có server cổng $PORT. Kiểm tra bản deploy khởi động được (bắt lỗi fatal cú pháp/provider),
-    # rồi thử /up qua public URL nếu gọi được (không coi lỗi mạng/TLS là hỏng).
     for i in 1 2 3; do (cd "$SRV" && timeout 30 $PHPRUN artisan --version >/dev/null 2>&1) && return 0; sleep 3; done
     log "app boot (artisan) failed"; return 1
   fi
@@ -51,8 +66,9 @@ healthy(){
   done; log "/up returned $code"; return 1
 }
 
+chmod 700 "$STATE" "$STATE/backup" 2>/dev/null || true
 BK="$STATE/backup/${CUR:-manual}.tgz"
-tar -czf "$BK" -C "$SRV" --exclude=./storage --exclude=./vendor --exclude=./plugins --exclude=./.env --exclude=./frankenphp . 2>/dev/null
+(umask 077 && tar -czf "$BK" -C "$SRV" --exclude=./storage --exclude=./vendor --exclude=./plugins --exclude=./.env --exclude=./frankenphp . 2>/dev/null)
 cp -a "$SRV/composer.lock" "$STATE/composer.lock.prev" 2>/dev/null || true
 ls -1t "$STATE"/backup/*.tgz 2>/dev/null | tail -n +4 | xargs -r rm -f
 
@@ -61,6 +77,7 @@ for d in app routes public/assets resources/spa; do
   if [ -d "$REPO/server/$d" ]; then rsync -a --delete "$REPO/server/$d/" "$SRV/$d/" || log "rsync $d failed"; fi
 done
 chown -R "$WEBUSER:$WEBUSER" "$SRV" 2>/dev/null || true
+[ -f "$SRV/.env" ] && { chown "$WEBUSER:$WEBUSER" "$SRV/.env" 2>/dev/null || true; chmod 600 "$SRV/.env" 2>/dev/null || true; }
 
 if ! cmp -s "$REPO/server/composer.lock" "$STATE/composer.lock.prev" || ! cmp -s "$REPO/server/composer.json" "$STATE/composer.json.prev" 2>/dev/null; then
   log "composer install"
@@ -74,7 +91,8 @@ cp -a "$REPO/server/composer.json" "$STATE/composer.json.prev"
 asw(){ if command -v sudo >/dev/null; then sudo -u "$WEBUSER" "$@"; else runuser -u "$WEBUSER" -- "$@"; fi; }
 (cd "$SRV" && asw $PHPRUN artisan migrate --force --no-interaction 2>&1 | grep -vE "^\s*$|Nothing to migrate|INFO" | tail -5) || log "migrate warning"
 chown -R "$WEBUSER:$WEBUSER" "$SRV/storage" "$SRV/bootstrap/cache" 2>/dev/null || true
-chmod -R a+rw "$SRV/storage/logs" 2>/dev/null || true
+chmod 750 "$SRV/storage" "$SRV/storage/logs" "$SRV/bootstrap/cache" 2>/dev/null || true
+find "$SRV/storage/logs" -type f -exec chmod 640 {} + 2>/dev/null || true
 
 restart_app
 if healthy; then

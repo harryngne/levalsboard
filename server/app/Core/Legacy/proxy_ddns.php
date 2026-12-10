@@ -34,10 +34,11 @@ function pxDdnsWant(array $n): array {
     return $want;
 }
 
-/** Gọi ở mỗi lần node gọi về (pxTouch): ghi IP node khi đổi; chế độ tự động → hẹn đồng bộ */
-function pxNodeSeenIp(array $n): void {
+/** Gọi ở mỗi lần node gọi về (pxTouch / WebSocket): ghi IP thực của VPS node khi đổi; chế độ tự động → hẹn đồng bộ */
+function pxNodeSeenIp(array $n, string $overrideIp = ''): void {
     if (!empty($n['parent_id'])) return;
-    $ip = clientIp(); if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) return;
+    $ip = $overrideIp !== '' ? $overrideIp : clientIp();
+    if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) return;
     $col = str_contains($ip, ':') ? 'node_ip6' : 'node_ip4';
     if (($n[$col] ?? null) === $ip) return;
     db()->prepare("UPDATE px_nodes SET $col = ?" . ((int)($n['ddns'] ?? 0) === 1 && pxDdnsOn() ? ', ddns_due = 1' : '') . ' WHERE id = ?')->execute([$ip, $n['id']]);

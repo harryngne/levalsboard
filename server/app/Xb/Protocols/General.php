@@ -22,6 +22,7 @@ class General extends AbstractProtocol
         Server::TYPE_TUIC,
         Server::TYPE_HTTP,
         Server::TYPE_NAIVE,
+        Server::TYPE_WIREGUARD,
     ];
 
     protected $protocolRequirements = [
@@ -47,12 +48,27 @@ class General extends AbstractProtocol
                 Server::TYPE_TUIC => self::buildTuic($item['password'], $item),
                 Server::TYPE_HTTP => self::buildHttp($item['password'], $item),
                 Server::TYPE_NAIVE => self::buildNaive($item['password'], $item),
+                Server::TYPE_WIREGUARD => self::buildWireguard($item),
                 default => '',
             };
         }
         return response(base64_encode($uri))
             ->header('content-type', 'text/plain')
             ->header('subscription-userinfo', "upload={$user['u']}; download={$user['d']}; total={$user['transfer_enable']}; expire={$user['expired_at']}");
+    }
+
+    /** wireguard:// (v2rayN, Hiddify, NekoBox, Shadowrocket) — Levals WireGate™ */
+    public static function buildWireguard($server)
+    {
+        $ps = $server['protocol_settings'];
+        if (!data_get($ps, 'client_private_key')) return '';
+        $q = http_build_query(array_filter([
+            'publickey' => data_get($ps, 'server_public_key'),
+            'address' => data_get($ps, 'client_ip') . '/32' . (data_get($ps, 'client_ipv6') ? ',' . data_get($ps, 'client_ipv6') . '/128' : ''),
+            'mtu' => (int) data_get($ps, 'mtu', 1420),
+        ]), '', '&', PHP_QUERY_RFC3986);
+        $host = str_contains((string) $server['host'], ':') ? '[' . $server['host'] . ']' : $server['host'];
+        return 'wireguard://' . rawurlencode((string) data_get($ps, 'client_private_key')) . '@' . $host . ':' . $server['port'] . '?' . $q . '#' . rawurlencode($server['name']) . "\r\n";
     }
 
     public static function buildShadowsocks($password, $server)

@@ -15,6 +15,22 @@ abstract class VpnJob implements ShouldQueue
     public int $tries = 3;
     public array $backoff = [3, 10, 30];
 
+    /**
+     * Chạy đúng MỘT lần cho mỗi job (theo UUID ổn định qua các lần thử lại): job cộng dồn số liệu (lưu lượng, thống kê)
+     * được phép thử lại khi worker bị giết giữa chừng (deploy, OOM, khởi động lại) mà không cộng trùng.
+     * Cửa sổ trùng duy nhất là vài micro-giây giữa COMMIT và ghi dấu "đã xong" — thay cho việc MẤT TRẮNG như trước.
+     */
+    protected function once(callable $fn): void
+    {
+        $id = null;
+        try { $id = $this->job?->uuid(); } catch (\Throwable $e) {}
+        if (!$id) { $fn(); return; }   // driver sync / không có UUID → chạy thẳng
+        $key = 'vpn:jobdone:' . $id;
+        try { if (cache()->get($key)) return; } catch (\Throwable $e) {}
+        $fn();
+        try { cache()->put($key, 1, 172800); } catch (\Throwable $e) {}
+    }
+
     protected function fresh(): void
     {
         $GLOBALS['__rq'] = [];

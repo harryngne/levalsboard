@@ -223,7 +223,7 @@ $portal = function (Request $r) use ($page, $isStudioPreview) {
     return $page($r, 'portal.html', ['X-Frame-Options' => 'SAMEORIGIN'], function (string $h) use ($r) {
         try {
             $https = $r->isSecure() || strtolower((string)$r->headers->get('x-forwarded-proto', '')) === 'https' || ptHost() === strtolower($r->getHost());
-            return ptPortalHtml($h, ($https ? 'https://' : 'http://') . $r->getHttpHost());
+            return ptPortalHtml($h, ($https ? 'https://' : 'http://') . $r->getHttpHost(), '/' . ltrim($r->path(), '/'));
         } catch (\Throwable $e) {
             try { report($e); } catch (\Throwable $_) { error_log('[web] ' . $e->getMessage()); }
             return $h;
@@ -251,6 +251,10 @@ Route::get('/sitemap.xml', function (Request $r) {
         . implode('', array_map(fn($u, $i) => '<url><loc>' . htmlspecialchars($u, ENT_XML1) . '</loc><lastmod>' . $now . '</lastmod><changefreq>weekly</changefreq><priority>' . ($i ? '0.8' : '1.0') . '</priority></url>', array_keys($urls), array_keys(array_keys($urls))))
         . '</urlset>';
     return response($xml, 200, ['Content-Type' => 'application/xml; charset=utf-8', 'Cache-Control' => 'public, max-age=3600']);
+});
+Route::get('/manifest.webmanifest', function (Request $r) {   // Levals AppShell™ (2.32): cài cổng khách như ứng dụng
+    try { $m = ptManifest((string)$r->query('start', '/')); } catch (\Throwable $e) { $m = ['name' => 'Levals VPN', 'short_name' => 'Levals', 'start_url' => '/', 'display' => 'standalone', 'icons' => [['src' => '/icons/icon-512.png', 'sizes' => '512x512', 'type' => 'image/png']]]; }
+    return response(json_encode($m, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 200, ['Content-Type' => 'application/manifest+json; charset=utf-8', 'Cache-Control' => 'public, max-age=3600', 'X-Content-Type-Options' => 'nosniff']);
 });
 Route::get('/', $portal);
 Route::get('/index.html', $portal);
