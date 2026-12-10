@@ -230,6 +230,11 @@ function opsSync(int $id, string $by): void {
 
 /* ======================= 3. Trung tâm Logs ======================= */
 const OPS_LOG_SRC = ['admin' => 'Quản trị', 'auth' => 'Đăng nhập', 'security' => 'Kiểm duyệt', 'node' => 'Node', 'api' => 'Webhook / API', 'mail' => 'Email', 'sub' => 'Link đăng ký', 'auto' => 'Tự động hoá', 'ai' => 'AI Agent', 'error' => 'Lỗi hệ thống'];
+/** Tên dễ đọc cho mã thao tác trong nhật ký quản trị (gộp từ trang Nhật ký quản trị cũ) */
+const OPS_ADMIN_ACT = ['portal' => 'Cổng khách', 'px_node' => 'Node', 'px_user' => 'Người dùng proxy', 'px_audit' => 'Kiểm duyệt', 'px_ssh' => 'SSH', 'suspend' => 'Tạm ngưng', 'backup' => 'Sao lưu',
+    'guard' => 'Bảo mật quản trị', 'approval' => 'Duyệt thao tác', 'auto' => 'Tự động hoá', 'sched' => 'Phân bổ thông minh', 'ai' => 'AI Agent', 'site_lock' => 'Bảo trì / khoá trang', 'admin_set' => 'Quyền quản trị',
+    'admin_path' => 'Đổi đường dẫn quản trị', 'revoke' => 'Đăng xuất thiết bị', 'unlock' => 'Gỡ khoá đăng nhập', 'password_reset' => 'Đặt mật khẩu tạm', '2fa_off' => 'Tắt 2FA', 'ban' => 'Cấm tài khoản',
+    'unban' => 'Mở khoá tài khoản', 'pt_comm_review' => 'Duyệt hoa hồng'];
 function opsLogs(array $f): array {
     $src = array_values(array_intersect(array_keys(OPS_LOG_SRC), (array)($f['src'] ?? []))) ?: array_keys(OPS_LOG_SRC);
     $from = !empty($f['from']) ? gmdate('Y-m-d H:i:s', strtotime((string)$f['from'])) : gmdate('Y-m-d H:i:s', time() - 7 * 86400);
@@ -240,7 +245,7 @@ function opsLogs(array $f): array {
         try { $st = $pdo->prepare($sql . " LIMIT $lim"); $st->execute([$from, $to]); foreach ($st->fetchAll() as $r) $rows[] = ['src' => $s] + $map($r); } catch (\Throwable $e) { /* bảng chưa có */ }
     };
     $owner = vpnOwner();
-    if (in_array('admin', $src, true) && !$node) $run('admin', 'SELECT * FROM admin_log WHERE at >= ? AND at <= ? ORDER BY id DESC', fn($r) => ['level' => 'info', 'at' => $r['at'], 'actor' => (string)($r['actor'] ?: $r['user']), 'node' => null, 'ip' => $r['ip'], 'msg' => trim($r['action'] . ' · ' . $r['detail'], ' ·')]);
+    if (in_array('admin', $src, true) && !$node) $run('admin', 'SELECT * FROM admin_log WHERE at >= ? AND at <= ? ORDER BY id DESC', fn($r) => ['level' => in_array($r['action'], ['ban', 'admin_set', 'admin_path', 'backup', 'guard', 'approval'], true) ? 'warn' : 'info', 'at' => $r['at'], 'actor' => preg_replace('/^khách:/', '', (string)($r['actor'] ?: $r['user'])), 'node' => null, 'ip' => $r['ip'], 'msg' => trim((OPS_ADMIN_ACT[$r['action']] ?? $r['action']) . ' · ' . $r['detail'], ' ·')]);
     if (in_array('auth', $src, true) && !$node) $run('auth', 'SELECT * FROM pt_login_log WHERE created_at >= ? AND created_at <= ?' . ($owner ? '' : ' AND admin = 0') . ' ORDER BY id DESC', fn($r) => ['level' => $r['ok'] ? ($r['new_place'] ? 'warn' : 'info') : 'warn', 'at' => $r['created_at'], 'actor' => $r['email'], 'node' => null, 'ip' => $r['ip'], 'msg' => ($r['ok'] ? 'Đăng nhập' : 'Sai mật khẩu') . ($r['via'] ? " ({$r['via']})" : '') . ($r['place'] ? " · {$r['place']}" : '') . ($r['new_place'] ? ' · nơi mới' : '')]);
     if (in_array('security', $src, true)) $run('security', 'SELECT l.*, n.name AS nname, x.name AS uname, r.name AS rname FROM px_audit_logs l LEFT JOIN px_nodes n ON n.id = l.node_id LEFT JOIN px_users x ON x.id = l.user_id LEFT JOIN px_audit_rules r ON r.id = l.rule_id WHERE l.created_at >= ? AND l.created_at <= ?' . ($node ? " AND l.node_id = $node" : '') . ' ORDER BY l.id DESC', fn($r) => ['level' => $r['blocked'] ? 'warn' : 'info', 'at' => $r['created_at'], 'actor' => $r['uname'], 'node' => $r['nname'], 'ip' => $r['ip'], 'msg' => ($r['blocked'] ? 'Chặn ' : 'Ghi nhận ') . $r['target'] . ' · luật ' . $r['rname']]);
     if (in_array('node', $src, true)) $run('node', 'SELECT e.*, n.name FROM px_node_events e LEFT JOIN px_nodes n ON n.id = e.node_id WHERE e.created_at >= ? AND e.created_at <= ?' . ($node ? " AND e.node_id = $node" : '') . ' ORDER BY e.id DESC', fn($r) => ['level' => $r['level'], 'at' => $r['created_at'], 'actor' => null, 'node' => $r['name'], 'ip' => null, 'msg' => $r['message']]);
@@ -572,4 +577,35 @@ function opsAdminRoute(string $action): never {
         requirePost(); $pdo->prepare('DELETE FROM px_auto_rules WHERE id = ?')->execute([int_in('id')]); adminLog('auto', 'xoá quy tắc tự động #' . int_in('id')); out(['ok' => true]);
     }
     fail('Không có chức năng này.', 404);
+}
+
+/* ======================= 6. Levals RequestMeter™ (2.41) ======================= */
+/** Bảng px_stat đã có cột reqs chưa (migration 2026_12_10_017000) — nhớ trong 1 yêu cầu */
+function opsHasReqs(): bool {
+    $rq = &rq();
+    if (!array_key_exists('ops_has_reqs', $rq)) {
+        try { $rq['ops_has_reqs'] = \Illuminate\Support\Facades\Schema::hasColumn('px_stat', 'reqs'); } catch (\Throwable $e) {
+            try { db()->query('SELECT reqs FROM px_stat LIMIT 1'); $rq['ops_has_reqs'] = true; } catch (\Throwable $e2) { $rq['ops_has_reqs'] = false; }
+        }
+    }
+    return $rq['ops_has_reqs'];
+}
+/** Node gửi {"reqs": {uid: số request}} → cộng vào px_stat / px_stat_hour của ngày / giờ hiện tại */
+function opsReqsIn(array $node, $data): void {
+    if (!is_array($data) || !$data || !opsHasReqs()) return;
+    $allow = function_exists('pxAllowedNodeUidMap') ? pxAllowedNodeUidMap($node) : null;
+    $day = gmdate('Y-m-d'); $hr = gmdate('Y-m-d H'); $nid = (int)$node['id'];
+    $my = isMysql();
+    $sd = db()->prepare($my ? 'INSERT INTO px_stat (day, node_id, user_id, u, d, reqs) VALUES (?,?,?,0,0,?) ON DUPLICATE KEY UPDATE reqs = reqs + VALUES(reqs)'
+        : 'INSERT INTO px_stat (day, node_id, user_id, u, d, reqs) VALUES (?,?,?,0,0,?) ON CONFLICT(day, node_id, user_id) DO UPDATE SET reqs = reqs + excluded.reqs');
+    $sh = db()->prepare($my ? 'INSERT INTO px_stat_hour (hour, node_id, user_id, u, d, reqs) VALUES (?,?,?,0,0,?) ON DUPLICATE KEY UPDATE reqs = reqs + VALUES(reqs)'
+        : 'INSERT INTO px_stat_hour (hour, node_id, user_id, u, d, reqs) VALUES (?,?,?,0,0,?) ON CONFLICT(hour, node_id, user_id) DO UPDATE SET reqs = reqs + excluded.reqs');
+    $n = 0;
+    foreach ($data as $uid => $cnt) {
+        $uid = (int)$uid; $cnt = (int)$cnt;
+        if ($uid <= 0 || $cnt <= 0 || $cnt > 10000000 || ($allow !== null && !isset($allow[$uid]))) continue;
+        $sd->execute([$day, $nid, $uid, $cnt]);
+        try { $sh->execute([$hr, $nid, $uid, $cnt]); } catch (\Throwable $e) {}
+        if (++$n >= 20000) break;
+    }
 }
