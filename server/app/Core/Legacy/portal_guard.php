@@ -45,7 +45,7 @@ function guardIpGate(string $action): void {
 }
 
 /* ======================= 1b. API Token ======================= */
-const GUARD_TOKEN_DENY = ['admin_guard_tok', 'admin_guard_ip', 'admin_guard_appr_cfg', 'admin_guard_appr_decide', 'admin_sec_perms', 'admin_path', 'admin_ops_ai_cfg', 'admin_guard_backup_restore', 'admin_guard_backup_cfg'];
+const GUARD_TOKEN_DENY = ['admin_guard_tok', 'admin_guard_ip', 'admin_guard_appr_cfg', 'admin_guard_appr_decide', 'admin_sec_perms', 'admin_path', 'admin_ops_ai_cfg', 'admin_guard_backup_restore', 'admin_guard_backup_cfg', 'admin_guard_backup_offsite'];
 /** Xác thực "Authorization: Bearer lvt_…" cho thao tác quản trị; token chỉ có quyền ≤ quyền của tài khoản tạo nó */
 function guardTokenAuth(string $action): void {
     $h = (string)($_SERVER['HTTP_AUTHORIZATION'] ?? '');
@@ -129,10 +129,16 @@ function guardApprDecide(array $me, int $id, bool $ok, string $note): array {
     if ($r['status'] !== 'pending') fail('Yêu cầu đã được xử lý.');
     if (strtotime($r['created_at'] . ' UTC') < time() - 86400) { db()->prepare("UPDATE pt_approvals SET status = 'expired' WHERE id = ?")->execute([$id]); fail('Yêu cầu đã quá 24 giờ — người yêu cầu cần gửi lại.'); }
     if (!$ok) {
-        db()->prepare("UPDATE pt_approvals SET status = 'rejected', result = ?, decided_by = ?, decided_at = ? WHERE id = ?")->execute([mb_substr($note, 0, 300) ?: null, $me['email'], lnow(), $id]);
+        $rj = db()->prepare("UPDATE pt_approvals SET status = 'rejected', result = ?, decided_by = ?, decided_at = ? WHERE id = ? AND status = 'pending'");
+        $rj->execute([mb_substr($note, 0, 300) ?: null, $me['email'], lnow(), $id]);
+        if ($rj->rowCount() !== 1) fail('Yêu cầu đã được xử lý.');
         adminLog('approval', "từ chối yêu cầu #$id của {$r['requester']}: {$r['summary']}");
         return ['ok' => true, 'status' => 'rejected'];
     }
+    // Giữ chỗ nguyên tử: hai lần bấm duyệt cùng lúc (hoặc hai tab) không được chạy thao tác hai lần
+    $claim = db()->prepare("UPDATE pt_approvals SET status = 'running', decided_by = ?, decided_at = ? WHERE id = ? AND status = 'pending'");
+    $claim->execute([$me['email'], lnow(), $id]);
+    if ($claim->rowCount() !== 1) fail('Yêu cầu đã được xử lý.');
     $p = json_decode((string)$r['payload'], true) ?: [];
     $GLOBALS['__rq']['input'] = (array)($p['input'] ?? []); $_GET = (array)($p['get'] ?? []);
     $GLOBALS['__appr_bypass'] = true; $GLOBALS['__appr_actor'] = mb_substr($r['requester'] . ' (duyệt: ' . $me['email'] . ')', 0, 190);
@@ -195,8 +201,10 @@ function guardBkCreate(string $note, string $by): array {
 function guardBkPrune(): void {
     $keep = max(1, min(100, (int)setting('bk_keep', '10')));
     $files = glob(guardBkDir() . '/lvbk-*.ndjson.gz') ?: []; rsort($files);
-    foreach (array_slice($files, $keep) as $f) if (!str_contains($f, '-safety-')) @unlink($f);
+    // Bản an toàn (lvbk-safety-*) tính riêng — trước đây chúng chiếm chỗ trong số bản thường được giữ
+    $regular = array_values(array_filter($files, fn($f) => !str_contains($f, '-safety-')));
     $safety = array_values(array_filter($files, fn($f) => str_contains($f, '-safety-')));
+    foreach (array_slice($regular, $keep) as $f) @unlink($f);
     foreach (array_slice($safety, 3) as $f) @unlink($f);
 }
 function guardBkFile(string $name): string {
@@ -276,23 +284,88 @@ function guardBkRestore(string $path, string $by): array {
     adminLog('backup', 'khôi phục từ ' . basename($path) . " ({$stat['tables']} bảng, {$stat['rows']} dòng) · bản an toàn: $safeName");
     return $stat + ['safety' => $safeName, 'from' => $meta];
 }
+/* ---------- 2.45: gửi bản sao lưu ra ngoài máy chủ (Telegram), mã hoá AES-256-GCM bằng mật khẩu của chủ trang ---------- */
+const GUARD_ENC_MAGIC = 'LVBKENC1';
+const GUARD_TG_MAX = 49 * 1048576;   // Bot API: sendDocument tối đa 50 MB
+function guardBkPass(): string {
+    $v = (string)setting('bk_off_pass', ''); if ($v === '') return '';
+    try { return (string)decrypt($v); } catch (\Throwable $e) { return ''; }
+}
+function guardBkKey(string $pass, string $salt): string { return hash_pbkdf2('sha256', $pass, $salt, 200000, 32, true); }
+/** Mã hoá tệp sao lưu → tệp .lvenc (MAGIC | salt 16 | iv 12 | tag 16 | dữ liệu) */
+function guardBkEncrypt(string $src, string $dst, string $pass): void {
+    $plain = file_get_contents($src); if ($plain === false) throw new \RuntimeException('không đọc được tệp sao lưu');
+    $salt = random_bytes(16); $iv = random_bytes(12); $tag = '';
+    $ct = openssl_encrypt($plain, 'aes-256-gcm', guardBkKey($pass, $salt), OPENSSL_RAW_DATA, $iv, $tag, GUARD_ENC_MAGIC, 16);
+    if ($ct === false) throw new \RuntimeException('mã hoá thất bại');
+    if (file_put_contents($dst, GUARD_ENC_MAGIC . $salt . $iv . $tag . $ct) === false) throw new \RuntimeException('không ghi được tệp mã hoá');
+}
+function guardBkIsEnc(string $path): bool { $h = @fopen($path, 'rb'); if (!$h) return false; $m = fread($h, 8); fclose($h); return $m === GUARD_ENC_MAGIC; }
+function guardBkDecrypt(string $src, string $dst, string $pass): void {
+    $raw = file_get_contents($src);
+    if ($raw === false || strlen($raw) < 52 || substr($raw, 0, 8) !== GUARD_ENC_MAGIC) fail('Tệp không phải bản sao lưu mã hoá của Levals.');
+    $salt = substr($raw, 8, 16); $iv = substr($raw, 24, 12); $tag = substr($raw, 36, 16);
+    $plain = openssl_decrypt(substr($raw, 52), 'aes-256-gcm', guardBkKey($pass, $salt), OPENSSL_RAW_DATA, $iv, $tag, GUARD_ENC_MAGIC);
+    if ($plain === false) fail('Sai mật khẩu giải mã hoặc tệp đã bị sửa.');
+    if (file_put_contents($dst, $plain) === false) fail('Không ghi được tệp giải mã.', 500);
+}
+function guardBkOffCfg(): array {
+    return ['tg' => setting('bk_off_tg', '0') === '1', 'chat' => (string)setting('bk_off_chat', ''), 'has_pass' => setting('bk_off_pass', '') !== '',
+        'last' => json_decode((string)setting('bk_off_last', ''), true) ?: null, 'tg_ready' => function_exists('ptCfg') && ptCfg('pt_tg_token') !== ''];
+}
+/** Gửi một bản sao lưu lên Telegram (đã mã hoá). Trả kết quả và lưu trạng thái lần gửi gần nhất. */
+function guardBkOffsite(string $path, bool $force = false): array {
+    $c = guardBkOffCfg();
+    if (!$c['tg'] && !$force) return ['ok' => false, 'skipped' => true];
+    $res = function (bool $ok, string $msg) use ($path): array {
+        $r = ['ok' => $ok, 'msg' => $msg, 'name' => basename($path), 'at' => gmdate('c')];
+        setSetting('bk_off_last', json_encode($r, JSON_UNESCAPED_UNICODE));
+        if (!$ok && function_exists('ptAdminTg')) ptAdminTg('⚠️ Gửi bản sao lưu ra ngoài thất bại: ' . $msg);
+        return $r;
+    };
+    $tok = function_exists('ptCfg') ? ptCfg('pt_tg_token') : '';
+    $pass = guardBkPass();
+    if ($tok === '') return $res(false, 'chưa cấu hình bot Telegram');
+    if ($pass === '') return $res(false, 'chưa đặt mật khẩu mã hoá');
+    $chats = $c['chat'] !== '' ? [$c['chat']] : (function_exists('ptAdminChats') ? array_slice(ptAdminChats(), 0, 1) : []);
+    if (!$chats) return $res(false, 'chưa có chat Telegram nhận bản sao lưu');
+    $enc = sys_get_temp_dir() . '/' . basename($path, '.ndjson.gz') . '.lvenc';
+    try {
+        guardBkEncrypt($path, $enc, $pass);
+        if (filesize($enc) > GUARD_TG_MAX) return $res(false, 'bản sao lưu ' . round(filesize($enc) / 1048576, 1) . ' MB vượt giới hạn 50 MB của Telegram');
+        $meta = guardBkMeta($path) ?? [];
+        $cap = "🗄 Sao lưu Levals · " . ($meta['at'] ?? gmdate('c')) . "\nBản {$meta['ver']} · {$meta['tables']} bảng" . (!empty($meta['note']) ? " · {$meta['note']}" : '') . "\nĐã mã hoá AES-256-GCM. Khôi phục: Bảo mật → Sao lưu → tải tệp này lên + nhập mật khẩu.";
+        [$code, , $j] = ptHttp("https://api.telegram.org/bot$tok/sendDocument", 'POST',
+            ['chat_id' => $chats[0], 'caption' => mb_substr($cap, 0, 1000), 'document' => new \CURLFile($enc, 'application/octet-stream', basename($enc))], [], 180);
+        if (empty($j['ok'])) return $res(false, 'Telegram từ chối: ' . (is_array($j) ? (string)($j['description'] ?? 'HTTP ' . $code) : 'không kết nối được (HTTP ' . $code . ')'));
+        adminLog('backup', 'đã gửi bản sao lưu ' . basename($path) . ' lên Telegram (mã hoá)');
+        return $res(true, 'đã gửi lên Telegram');
+    } catch (\Throwable $e) { return $res(false, mb_substr($e->getMessage(), 0, 200)); }
+    finally { @unlink($enc); }
+}
+
 /** Sao lưu tự động hằng ngày (gọi trong vpnTick) */
 function guardBkTick(): array {
     if (setting('bk_auto', '0') !== '1') return [];
     $h = max(0, min(23, (int)setting('bk_hour', '19')));   // 19 UTC = 02:00 giờ Việt Nam
     if ((int)gmdate('G') !== $h || setting('bk_last_day', '') === gmdate('Y-m-d')) return [];
     setSetting('bk_last_day', gmdate('Y-m-d'));
-    try { $r = guardBkCreate('Tự động hằng ngày', 'auto'); return ['backup:' . $r['name']]; }
+    try { $r = guardBkCreate('Tự động hằng ngày', 'auto'); guardBkOffsite(guardBkDir() . '/' . $r['name']); return ['backup:' . $r['name']]; }
     catch (\Throwable $e) { if (function_exists('ptAdminTg')) ptAdminTg('⚠️ Sao lưu tự động thất bại: ' . $e->getMessage()); return []; }
 }
 
 /* ======================= 3. Khởi động lại node ======================= */
 /** Đặt lệnh chờ cho node; panel gửi kèm phản hồi API kế tiếp (header X-Levals-Cmd) */
-function guardNodeCmd(int $nodeId, string $cmd): void { cache()->put('node_cmd:' . $nodeId, $cmd, 600); }
+function guardNodeCmd(int $nodeId, string $cmd): void {
+    // 2.46: gộp nhiều lệnh chờ (vd. "flush_dns;reprobe"), restart luôn chạy cuối
+    $k = 'node_cmd:' . $nodeId; $cur = array_filter(explode(';', (string)cache()->get($k)));
+    if (!in_array($cmd, $cur, true)) $cur[] = $cmd;
+    usort($cur, fn($a, $b) => ($a === 'restart') <=> ($b === 'restart'));
+    cache()->put($k, implode(';', array_slice($cur, 0, 8)), 600);
+}
 function guardNodeCmdTake(int $nodeId): ?string {
-    $k = 'node_cmd:' . $nodeId; $c = cache()->get($k); if (!$c) return null;
-    cache()->forget($k);
-    if (function_exists('opsEvent')) opsEvent($nodeId, 'restart', 'info', 'Node đã nhận lệnh: ' . $c);
+    $c = cache()->pull('node_cmd:' . $nodeId); if (!$c) return null;   // lấy và xoá trong một bước
+    if (function_exists('opsEvent')) opsEvent($nodeId, 'restart', 'info', 'Node đã nhận lệnh: ' . preg_replace('/\b(diag|access|speedtest):[^;]*/', '$1', (string)$c));
     return (string)$c;
 }
 function guardRestart(int $id, string $via, string $by): array {
@@ -438,9 +511,23 @@ function guardAdminRoute(string $action): never {
         out(guardApprDecide($me, int_in('id'), !empty($in['approve']), (string)($in['note'] ?? '')));
     case 'admin_guard_backup':
         session_write_close_compat(); $mustOwner();
-        out(['items' => guardBkList(), 'auto' => setting('bk_auto', '0') === '1', 'hour' => (int)setting('bk_hour', '19'), 'keep' => (int)setting('bk_keep', '10'), 'driver' => isMysql() ? 'mysql' : 'sqlite', 'dir' => 'storage/app/backups/panel']);
+        out(['items' => guardBkList(), 'auto' => setting('bk_auto', '0') === '1', 'hour' => (int)setting('bk_hour', '19'), 'keep' => (int)setting('bk_keep', '10'), 'driver' => isMysql() ? 'mysql' : 'sqlite', 'dir' => 'storage/app/backups/panel', 'offsite' => guardBkOffCfg()]);
     case 'admin_guard_backup_new':
-        requirePost(); $mustOwner(); out(['ok' => true] + guardBkCreate(lstr('note', 200), (string)$me['email']));
+        requirePost(); $mustOwner(); $r = guardBkCreate(lstr('note', 200), (string)$me['email']);
+        $off = guardBkOffsite(guardBkDir() . '/' . $r['name']);
+        out(['ok' => true] + $r + (empty($off['skipped']) ? ['offsite' => $off] : []));
+    case 'admin_guard_backup_offsite':   // 2.45: lưu cấu hình gửi ra ngoài / gửi thử một bản
+        requirePost(); $mustOwner(); $in = input();
+        if (array_key_exists('tg', $in)) setSetting('bk_off_tg', empty($in['tg']) ? '0' : '1');
+        if (array_key_exists('chat', $in)) { $ch = trim((string)$in['chat']); if ($ch !== '' && !preg_match('/^(-?\d{3,20}|@[A-Za-z0-9_]{5,32})$/', $ch)) fail('Chat ID không hợp lệ (số, ví dụ -1001234567890, hoặc @tenkenh).'); setSetting('bk_off_chat', $ch); }
+        if (isset($in['pass']) && (string)$in['pass'] !== '') { if (mb_strlen((string)$in['pass']) < 10) fail('Mật khẩu mã hoá cần ít nhất 10 ký tự.'); setSetting('bk_off_pass', encrypt((string)$in['pass'])); adminLog('backup', 'đổi mật khẩu mã hoá bản sao lưu gửi ra ngoài'); }
+        if (!empty($in['send'])) {
+            $name = (string)($in['name'] ?? ''); $items = array_values(array_filter(guardBkList(), fn($x) => $x['valid']));
+            $p = $name !== '' ? guardBkFile($name) : ($items ? guardBkDir() . '/' . $items[0]['name'] : null);
+            if (!$p) fail('Chưa có bản sao lưu nào để gửi.');
+            out(['ok' => true, 'result' => guardBkOffsite($p, true), 'offsite' => guardBkOffCfg()]);
+        }
+        out(['ok' => true, 'offsite' => guardBkOffCfg()]);
     case 'admin_guard_backup_dl':
         $mustOwner(); $p = guardBkFile((string)($_GET['name'] ?? ''));
         adminLog('backup', 'tải xuống ' . basename($p));
@@ -459,9 +546,13 @@ function guardAdminRoute(string $action): never {
         $name = (string)(input()['name'] ?? request()->input('name', ''));
         if ($name !== '') $path = guardBkFile($name);
         else {
-            $up = uploaded('file', 2048 * 1048576); if (!$up) fail('Chọn tệp sao lưu (.ndjson.gz).');
+            $up = uploaded('file', 2048 * 1048576); if (!$up) fail('Chọn tệp sao lưu (.ndjson.gz hoặc .lvenc).');
             $path = guardBkDir() . '/lvbk-' . gmdate('Ymd-His') . '-upload.ndjson.gz';
-            if (!@copy($up['tmp'], $path)) fail('Không lưu được tệp tải lên.', 500);
+            if (guardBkIsEnc($up['tmp'])) {   // 2.45: bản đã mã hoá (gửi từ Telegram) → giải mã bằng mật khẩu
+                $pw = (string)(input()['pass'] ?? request()->input('pass', ''));
+                if ($pw === '') fail('Tệp đã mã hoá — nhập mật khẩu giải mã.');
+                guardBkDecrypt($up['tmp'], $path, $pw);
+            } elseif (!@copy($up['tmp'], $path)) fail('Không lưu được tệp tải lên.', 500);
         }
         out(['ok' => true] + guardBkRestore($path, (string)$me['email']));
     case 'admin_guard_sched':

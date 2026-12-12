@@ -22,9 +22,13 @@ function secPermFor(string $a): ?array {
     if (str_starts_with($a, 'admin_guard_')) return $p('settings');
     if ($a === 'admin_ops_overview') return $p('reports', 'nodes', 'billing', 'customers', 'tickets');   // 2.38
     if (str_starts_with($a, 'admin_ops_ai')) return $p('ai');
+    if (str_starts_with($a, 'admin_ops_mind')) return $p('ai', 'nodes');   // 2.46: NodeMind
+    if ($a === 'admin_ops_compare') return $p('nodes', 'reports');   // 2.47: so sánh node
+    if ($a === 'admin_ops_access') return $p('security');   // 2.49: tra cứu truy cập của khách
     if (str_starts_with($a, 'admin_ops_logs')) return $p('security', 'settings');
     if (str_starts_with($a, 'admin_ops_auto')) return $p('settings');
     if (str_starts_with($a, 'admin_ops_')) return $p('nodes');
+    if (str_starts_with($a, 'admin_sec_push')) return null;   // 2.49: mỗi người tự bật thông báo đẩy cho thiết bị của mình
     if (str_starts_with($a, 'admin_sec_')) return $p('security');
     if (str_starts_with($a, 'admin_px_ssh') || $a === 'admin_px_machine_ssh') return $p('ssh');
     if (preg_match('/^admin_px_(lic_|ledger$)/', $a)) return $p('licenses');   // không ghi nguyên tên thao tác giấy phép (bản levalsboard lọc chuỗi này)
@@ -183,6 +187,9 @@ function secAuditAutoBan(array $uids, array $node): void {
 function secReport(string $kind): array {
     $pdo = db();
     switch ($kind) {
+        case 'monthly': return insMonthly((string)($_GET['month'] ?? ''));   // 2.47: báo cáo tháng
+        case 'churn': return insChurn((int)($_GET['days'] ?? 7)) + ['winback' => insWinbackList(), 'remind' => ['title' => 'Gói dịch vụ của bạn sắp hết hạn', 'body' => 'Gia hạn ngay để không bị gián đoạn kết nối. Cần hỗ trợ chọn gói phù hợp, hãy trả lời tin này hoặc gửi ticket.']];   // 2.48
+        case 'weekly': $w = insWeekly(); return ['cfg' => insWeeklyCfg(), 'preview' => insWeeklyText($w), 'data' => $w];   // 2.48
         case 'revenue': {   // theo tháng của 1 năm + tổng theo năm
             $year = max(2000, min(2100, (int)($_GET['year'] ?? gmdate('Y'))));
             $m = []; for ($i = 1; $i <= 12; $i++) $m[sprintf('%04d-%02d', $year, $i)] = ['topup' => 0, 'topups' => 0, 'sales' => 0, 'orders' => 0, 'signups' => 0, 'refund' => 0];
@@ -212,8 +219,9 @@ function secReport(string $kind): array {
             $from = gmdate('Y-m-d', time() - ($days - 1) * 86400); $hfrom = gmdate('Y-m-d H', time() - 7 * 86400 + 3600);
             $w = $uid ? ' AND user_id = ' . $uid : '';
             $rq = function_exists('opsHasReqs') && opsHasReqs() ? 'SUM(reqs)' : '0';   // 2.41: số request
-            $d = []; for ($i = $days - 1; $i >= 0; $i--) $d[gmdate('Y-m-d', time() - $i * 86400)] = ['u' => 0, 'd' => 0, 'reqs' => 0];
-            foreach ($pdo->query("SELECT day, SUM(u) AS u, SUM(d) AS d, $rq AS reqs FROM px_stat WHERE day >= '$from'$w GROUP BY day")->fetchAll() as $r) { $k = substr((string)$r['day'], 0, 10); if (isset($d[$k])) $d[$k] = ['u' => (int)$r['u'], 'd' => (int)$r['d'], 'reqs' => (int)$r['reqs']]; }
+            $ru = function_exists('opsHasReqsUdp') && opsHasReqsUdp() ? 'SUM(reqs_udp)' : '0';   // 2.45: phần UDP
+            $d = []; for ($i = $days - 1; $i >= 0; $i--) $d[gmdate('Y-m-d', time() - $i * 86400)] = ['u' => 0, 'd' => 0, 'reqs' => 0, 'reqs_udp' => 0];
+            foreach ($pdo->query("SELECT day, SUM(u) AS u, SUM(d) AS d, $rq AS reqs, $ru AS reqs_udp FROM px_stat WHERE day >= '$from'$w GROUP BY day")->fetchAll() as $r) { $k = substr((string)$r['day'], 0, 10); if (isset($d[$k])) $d[$k] = ['u' => (int)$r['u'], 'd' => (int)$r['d'], 'reqs' => (int)$r['reqs'], 'reqs_udp' => (int)$r['reqs_udp']]; }
             $h = []; for ($i = 7 * 24 - 1; $i >= 0; $i--) $h[gmdate('Y-m-d H', time() - $i * 3600)] = 0;
             try { foreach ($pdo->query("SELECT hour, SUM(u + d) AS t FROM px_stat_hour WHERE hour >= '$hfrom'$w GROUP BY hour")->fetchAll() as $r) if (isset($h[$r['hour']])) $h[$r['hour']] = (int)$r['t']; } catch (\Throwable $e) {}
             $heat = array_fill(0, 7, array_fill(0, 24, 0));   // [thứ (0 = CN)][giờ UTC] trong 7 ngày
@@ -237,11 +245,12 @@ function secReport(string $kind): array {
             $nodes = $pdo->query("SELECT s.node_id, n.name, n.type, SUM(s.u) AS u, SUM(s.d) AS d, COUNT(DISTINCT s.user_id) AS users FROM px_stat s LEFT JOIN px_nodes n ON n.id = s.node_id WHERE s.day >= '$from' GROUP BY s.node_id, n.name, n.type ORDER BY SUM(s.u + s.d) DESC LIMIT 30")->fetchAll();
             $pn = []; foreach ($pdo->query("SELECT node_id, SUM(u + d) AS t FROM px_stat WHERE day >= '$prev' AND day < '$from' GROUP BY node_id")->fetchAll() as $r) $pn[(int)$r['node_id']] = (int)$r['t'];
             $rq = function_exists('opsHasReqs') && opsHasReqs() ? 'SUM(s.reqs)' : '0';
-            $users = $pdo->query("SELECT s.user_id, x.name, a.email, SUM(s.u) AS u, SUM(s.d) AS d, $rq AS reqs, COUNT(DISTINCT s.node_id) AS nodes FROM px_stat s LEFT JOIN px_users x ON x.id = s.user_id LEFT JOIN pt_accounts a ON a.px_user_id = s.user_id WHERE s.day >= '$from' GROUP BY s.user_id, x.name, a.email ORDER BY SUM(s.u + s.d) DESC LIMIT 50")->fetchAll();
+            $ru = function_exists('opsHasReqsUdp') && opsHasReqsUdp() ? 'SUM(s.reqs_udp)' : '0';
+            $users = $pdo->query("SELECT s.user_id, x.name, a.email, SUM(s.u) AS u, SUM(s.d) AS d, $rq AS reqs, $ru AS reqs_udp, COUNT(DISTINCT s.node_id) AS nodes FROM px_stat s LEFT JOIN px_users x ON x.id = s.user_id LEFT JOIN pt_accounts a ON a.px_user_id = s.user_id WHERE s.day >= '$from' GROUP BY s.user_id, x.name, a.email ORDER BY SUM(s.u + s.d) DESC LIMIT 50")->fetchAll();
             $avgU = (int)$pdo->query("SELECT COALESCE(AVG(t), 0) FROM (SELECT SUM(u + d) AS t FROM px_stat WHERE day >= '$from' GROUP BY user_id) z")->fetchColumn();
             return ['days' => $days, 'total' => $tot, 'avg_user' => $avgU,
                 'nodes' => array_map(fn($r) => ['id' => (int)$r['node_id'], 'name' => $r['name'] ?? ('#' . $r['node_id']), 'type' => $r['type'], 'u' => (int)$r['u'], 'd' => (int)$r['d'], 'users' => (int)$r['users'], 'prev' => $pn[(int)$r['node_id']] ?? 0], $nodes),
-                'users' => array_map(fn($r) => ['id' => (int)$r['user_id'], 'name' => $r['name'] ?? ('#' . $r['user_id']), 'email' => $r['email'], 'u' => (int)$r['u'], 'd' => (int)$r['d'], 'reqs' => (int)$r['reqs'], 'nodes' => (int)$r['nodes']], $users)];
+                'users' => array_map(fn($r) => ['id' => (int)$r['user_id'], 'name' => $r['name'] ?? ('#' . $r['user_id']), 'email' => $r['email'], 'u' => (int)$r['u'], 'd' => (int)$r['d'], 'reqs' => (int)$r['reqs'], 'reqs_udp' => (int)$r['reqs_udp'], 'nodes' => (int)$r['nodes']], $users)];
         }
     }
     fail('Loại báo cáo không hợp lệ.');
@@ -258,6 +267,43 @@ function secAdminRoute(string $action): never {
     case 'admin_sec_report':
         session_write_close_compat();
         out(secReport((string)($_GET['kind'] ?? 'revenue')));
+    case 'admin_sec_report_csv': {   // 2.48: xuất CSV (khách / đơn hàng / lưu lượng)
+        $kind = (string)($_GET['kind'] ?? ''); if (!isset(INS_CSV[$kind])) fail('Loại xuất không hợp lệ.');
+        $perms = secPermsOf(ptMe()); if ($perms !== null && !in_array(INS_CSV[$kind], $perms, true)) fail('Bạn chưa được cấp quyền xuất dữ liệu này.', 403);
+        $days = max(1, min(366, (int)($_GET['days'] ?? 30)));
+        [$h, $rows] = insCsvRows($kind, $days);
+        adminLog('export', "xuất CSV $kind" . ($kind === 'customers' ? '' : " $days ngày") . ' (' . count($rows) . ' dòng)');
+        $res = new \Symfony\Component\HttpFoundation\Response(insCsv($h, $rows), 200, ['Content-Type' => 'text/csv; charset=utf-8', 'Cache-Control' => 'no-store', 'X-Content-Type-Options' => 'nosniff']);
+        $res->headers->set('Content-Disposition', $res->headers->makeDisposition('attachment', "levals-$kind-" . gmdate('Ymd') . '.csv'));
+        throw new \App\Core\ApiResponse($res);
+    }
+    case 'admin_sec_report_remind': {   // 2.48: nhắc gia hạn khách có nguy cơ rời
+        requirePost(); $me = ptMe(); $perms = secPermsOf($me); if ($perms !== null && !in_array('customers', $perms, true)) fail('Bạn chưa được cấp quyền gửi thông báo cho khách.', 403);
+        $in = input(); $title = trim(mb_substr((string)($in['title'] ?? ''), 0, 160)); $body = trim(mb_substr((string)($in['body'] ?? ''), 0, 2000));
+        if ($title === '') fail('Cần tiêu đề thông báo.');
+        $cp = !empty($in['coupon']) ? ['percent' => (int)($in['coupon_percent'] ?? 10), 'days' => (int)($in['coupon_days'] ?? 7)] : null;
+        if ($cp && $perms !== null && !in_array('billing', $perms, true)) fail('Tạo mã giảm giá cần quyền thanh toán.', 403);
+        out(['ok' => true] + insChurnRemind((array)($in['ids'] ?? []), $title, $body, (string)($me['email'] ?? 'admin'), $cp));
+    }
+    case 'admin_sec_push_info':   // 2.49: thông báo đẩy điện thoại cho admin
+        session_write_close_compat(); $me = ptMe(); [, $pub] = insVapid();
+        out(['public_key' => $pub, 'devices' => insPushMine($me)]);
+    case 'admin_sec_push_sub':
+        requirePost(); $me = ptMe(); out(insPushSubscribe($me, input()));
+    case 'admin_sec_push_unsub':
+        requirePost(); $me = ptMe(); insPushUnsubscribe($me, (string)(input()['endpoint'] ?? '')); out(['ok' => true, 'devices' => insPushMine($me)]);
+    case 'admin_sec_push_test':
+        requirePost(); $me = ptMe(); $n = insPushSend('Levals · thử thông báo', 'Thông báo đẩy đã hoạt động trên thiết bị này.', true, (string)$me['email']);
+        if (!$n) fail('Chưa gửi được tới thiết bị nào — kiểm tra quyền thông báo của trình duyệt.');
+        out(['ok' => true, 'sent' => $n, 'devices' => insPushMine($me)]);
+    case 'admin_sec_report_weekly': {   // 2.48: cài đặt / gửi thử báo cáo tuần
+        requirePost(); if (!vpnOwner()) fail('Chỉ chủ trang mới đổi được cài đặt này.', 403);
+        $in = input();
+        if (!empty($in['test'])) { if (!function_exists('ptAdminTg')) fail('Chưa cấu hình Telegram.'); ptAdminTg(insWeeklyText(insWeekly())); out(['ok' => true, 'cfg' => insWeeklyCfg()]); }
+        setSetting('weekly_cfg', json_encode(['on' => !empty($in['on']), 'dow' => max(1, min(7, (int)($in['dow'] ?? 1))), 'hour' => max(0, min(23, (int)($in['hour'] ?? 1)))]));
+        adminLog('ai', 'báo cáo tuần qua Telegram: ' . (!empty($in['on']) ? 'bật' : 'tắt'));
+        out(['ok' => true, 'cfg' => insWeeklyCfg()]);
+    }
     case 'admin_sec_audit':
         session_write_close_compat();
         $w = []; $args = [];
@@ -419,6 +465,11 @@ function secSuspend(array $a, ?int $until, string $mode, string $reason, string 
 function secResume(array $a, string $by, bool $auto = false, bool $notify = true): int {
     if (empty($a['susp_since'])) return 0;
     $pdo = db(); $now = lnow(); $bonus = 0;
+    // Giữ chỗ nguyên tử: nhiều node kéo danh sách cùng lúc đúng giờ hết hạn → chỉ một lần mở được chạy
+    // (trước đây hạn gói có thể bị bù hai lần và khách nhận hai thông báo)
+    $c = $pdo->prepare('UPDATE pt_accounts SET susp_since = NULL WHERE id = ? AND susp_since = ?');
+    $c->execute([$a['id'], $a['susp_since']]);
+    if ($c->rowCount() !== 1) return 0;
     if ((int)($a['susp_comp'] ?? 0) && $a['px_user_id']) {
         $bonus = max(0, strtotime($now . ' UTC') - strtotime($a['susp_since'] . ' UTC'));
         $e = $pdo->prepare('SELECT expired_at FROM px_users WHERE id = ?'); $e->execute([$a['px_user_id']]); $exp = $e->fetchColumn();

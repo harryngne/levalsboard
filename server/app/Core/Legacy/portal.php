@@ -432,6 +432,7 @@ function ptCreate(string $email, ?string $pass, string $inviteCode, array $extra
 function ptPlanRow(array $r): array {
     foreach (['id', 'group_id', 'speed_limit', 'device_limit', 'tcp_limit', 'capacity', 'sort'] as $k) if (array_key_exists($k, $r)) $r[$k] = $r[$k] === null ? null : (int)$r[$k];
     $r['tcp_limit'] = (int)($r['tcp_limit'] ?? 0);
+    if (array_key_exists('adblock', $r)) $r['adblock'] = (bool)(int)$r['adblock'];   // 2.49
     $r['transfer_gb'] = (float)$r['transfer_gb'];
     $r['addon_gb'] = (float)($r['addon_gb'] ?? 0);
     $allPeriods = array_merge(array_keys(PT_PERIODS), ['reset', 'addon']);
@@ -2302,6 +2303,7 @@ function portalAdminRoute(string $action): void {
         if (!isset(PT_KINDS[$kind])) fail('Loại dữ liệu không hợp lệ.');
         if ($kind === 'notice') ptEnsureNoticeCols();
         [$table, $fields] = PT_KINDS[$kind]; $cols = []; $vals = [];
+        if ($kind === 'plan' && function_exists('insCol') && insCol('pt_plans', 'adblock')) { $fields['adblock'] = 'b'; if (function_exists('pxUsersBump')) pxUsersBump(); }   // 2.49: AdShield cho cả gói
         foreach ($fields as $f => $t) {
             $v = $in[$f] ?? null;
             if ($t[0] === 's') $v = mb_substr(trim((string)$v), 0, (int)substr($t, 1));
