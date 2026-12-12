@@ -1,0 +1,1 @@
+@media print{body *{visibility:hidden!important}.lv-print,.lv-print *{visibility:visible!important}.lv-print{width:100%;position:absolute;inset:0 auto auto 0;color:#000!important;background:#fff!important;border:0!important}.lv-print section,.lv-print .grid>div{break-inside:avoid}}

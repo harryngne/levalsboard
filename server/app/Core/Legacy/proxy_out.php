@@ -338,7 +338,9 @@ function pxoClean(array $in, string $p = ''): array {
         $tu = trim((string)($in['test_url'] ?? ''));
         if ($tu === '') $tu = 'http://www.gstatic.com/generate_204';
         if (!preg_match('#^https?://[^\s"\'<>]{3,250}$#i', $tu)) fail('URL kiểm tra kết nối của Balancer không hợp lệ.');
-        return ['strategy' => $strategy, 'members' => $members, 'interval' => $interval, 'test_url' => $tu];
+        $bal = ['strategy' => $strategy, 'members' => $members, 'interval' => $interval, 'test_url' => $tu];
+        if (isset($in['fallback_hold']) && is_numeric($in['fallback_hold'])) $bal['fallback_hold'] = max(0, min(3600, (int)$in['fallback_hold']));   // 2.43: thời gian giữ trước khi quay về thành viên gốc
+        return $bal;
     }
     $keys = ['address', 'port', 'uuid', 'password', 'username', 'method', 'cipher', 'flow', 'encryption', 'network', 'path', 'host', 'service_name', 'tls', 'sni', 'fp', 'alpn', 'insecure', 'pbk', 'sid',
         'up', 'down', 'obfs_password', 'congestion', 'wg_secret', 'wg_peer', 'wg_psk', 'wg_address', 'wg_reserved', 'mtu', 'fallback'];   // 2.42: fallback = đường dự phòng (levals-node ≥ 0.49)
@@ -347,6 +349,14 @@ function pxoClean(array $in, string $p = ''): array {
     $s['insecure'] = !empty($in['insecure']);
     if (!empty($in['wg_os'])) $s['wg_os'] = true;   // 11.48: WireGuard chạy bằng kernel Linux trên node (card sgw<id>)
     elseif (!empty($in['wg_kernel'])) $s['wg_kernel'] = true;   // 11.41: chỉ dùng TUN kernel khi admin bật (mặc định gVisor để UDP chạy được)
+    // 2.43 (levals-node ≥ 0.50): giữ cố định IP ra — không dự phòng, không đặt cược kép; rớt thì chờ tối đa sticky_wait_ms rồi báo lỗi
+    if (!empty($in['sticky_exit'])) {
+        $s['sticky_exit'] = true;
+        unset($s['fallback']);
+        if (isset($in['sticky_wait_ms']) && is_numeric($in['sticky_wait_ms'])) $s['sticky_wait_ms'] = max(0, min(15000, (int)$in['sticky_wait_ms']));
+    } elseif (isset($s['fallback']) && isset($in['fallback_hold']) && is_numeric($in['fallback_hold'])) {
+        $s['fallback_hold'] = max(0, min(3600, (int)$in['fallback_hold']));   // đường chính phải ổn định chừng này giây mới nhận lại khách
+    }
     return $s;
 }
 

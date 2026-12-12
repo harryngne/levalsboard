@@ -325,4 +325,6 @@ function srvT(string $msg): string {
 
 require_once __DIR__ . '/Legacy/portal_secops.php';
 require_once __DIR__ . '/Legacy/portal_ops.php';
-require_once __DIR__ . '/Legacy/portal_guard.php';   // 2.39: IP whitelist / API token / duyệt / sao lưu / khởi động lại node / scheduler   // 2.38: dashboard / node health / logs / AI Agent / tự động hoá   // 2.37: AuditGuard / lịch sử đăng nhập / báo cáo / phân quyền
+require_once __DIR__ . '/Legacy/portal_guard.php';
+require_once __DIR__ . '/Legacy/portal_mind.php';
+require_once __DIR__ . '/Legacy/portal_insight.php';   // 2.47: so sánh node / khách dùng bất thường / báo cáo tháng   // 2.39: IP whitelist / API token / duyệt / sao lưu / khởi động lại node / scheduler   // 2.38: dashboard / node health / logs / AI Agent / tự động hoá   // 2.37: AuditGuard / lịch sử đăng nhập / báo cáo / phân quyền

@@ -355,7 +355,7 @@ function ptAdminChats(bool $staff = false): array {
     } catch (\Throwable $e) {}
     return array_values(array_unique($ids));
 }
-function ptAdminTg(string $text, bool $staff = false, bool $html = false): void { foreach (ptAdminChats($staff) as $c) ptTgSend($c, $text, $html); ptImAdmin($text, $html); }   // 2.6.0: + webhook Discord / Slack
+function ptAdminTg(string $text, bool $staff = false, bool $html = false): void { foreach (ptAdminChats($staff) as $c) ptTgSend($c, $text, $html); ptImAdmin($text, $html); if (function_exists('insPushAdmin')) insPushAdmin($text, $html, $staff); }   // 2.6.0: + webhook Discord / Slack
 function ptTgSend(?string $chat, string $text, bool $html = false): void {
     if (!$chat || ptCfg('pt_tg_token') === '') return;
     $b = ['chat_id' => $chat, 'text' => mb_substr($text, 0, 4000), 'disable_web_page_preview' => true]; if ($html) $b['parse_mode'] = 'HTML';
@@ -510,6 +510,7 @@ function ptCouponFind(string $code): ?array { $code = strtoupper(trim($code)); i
 /** Số tiền được giảm (đã kiểm điều kiện) — lỗi thì fail() với lý do */
 function ptCouponDiscount(array $c, array $a, array $plan, string $period, int $price): int {
     if (!(int)$c['show_coupon']) fail('Mã giảm giá đã ngừng.');
+    if (!empty($c['account_id']) && (int)$c['account_id'] !== (int)($a['id'] ?? 0)) fail('Mã giảm giá này dành riêng cho tài khoản khác.');   // 2.49: mã giữ chân
     if ($c['starts_at'] && strtotime($c['starts_at'] . ' UTC') > time()) fail('Mã giảm giá chưa tới ngày dùng.');
     if ($c['ends_at'] && strtotime($c['ends_at'] . ' UTC') < time()) fail('Mã giảm giá đã hết hạn.');
     if ((int)$c['max_uses'] > 0 && (int)$c['uses'] >= (int)$c['max_uses']) fail('Mã giảm giá đã hết lượt.');
@@ -558,13 +559,14 @@ function ptRedeem(array $a, string $code): string {
 
 /* ---------- Thống kê cho khách ---------- */
 function ptTrafficStats(array $a): array {
-    $days = []; for ($i = 29; $i >= 0; $i--) $days[gmdate('Y-m-d', time() - $i * 86400)] = ['u' => 0, 'd' => 0, 'reqs' => 0];
+    $days = []; for ($i = 29; $i >= 0; $i--) $days[gmdate('Y-m-d', time() - $i * 86400)] = ['u' => 0, 'd' => 0, 'reqs' => 0, 'reqs_udp' => 0];
     $nodes = []; $rc = function_exists('opsHasReqs') && opsHasReqs() ? ', s.reqs' : ', 0 AS reqs';   // 2.41: số request
+    $rc .= function_exists('opsHasReqsUdp') && opsHasReqsUdp() ? ', s.reqs_udp' : ', 0 AS reqs_udp';   // 2.45: phần UDP
     if ($a['px_user_id']) {
         $s = db()->prepare('SELECT s.day, s.node_id, s.u, s.d' . $rc . ', n.name FROM px_stat s LEFT JOIN px_nodes n ON n.id = s.node_id WHERE s.user_id = ? AND s.day >= ?');
         $s->execute([$a['px_user_id'], array_key_first($days)]);
         foreach ($s->fetchAll() as $r) {
-            $k = substr((string)$r['day'], 0, 10); if (isset($days[$k])) { $days[$k]['u'] += (int)$r['u']; $days[$k]['d'] += (int)$r['d']; $days[$k]['reqs'] += (int)$r['reqs']; }
+            $k = substr((string)$r['day'], 0, 10); if (isset($days[$k])) { $days[$k]['u'] += (int)$r['u']; $days[$k]['d'] += (int)$r['d']; $days[$k]['reqs'] += (int)$r['reqs']; $days[$k]['reqs_udp'] += (int)$r['reqs_udp']; }
             $nid = (int)$r['node_id']; $nodes[$nid] ??= ['name' => $r['name'] ?: ('#' . $nid), 'total' => 0]; $nodes[$nid]['total'] += (int)$r['u'] + (int)$r['d'];
         }
     }
@@ -577,7 +579,7 @@ function ptTrafficStats(array $a): array {
         foreach ($s->fetchAll() as $r) {
             $rate = $r['rate'] !== null && (float)$r['rate'] > 0 ? (float)$r['rate'] : 1.0;
             $logs[] = ['day' => substr((string)$r['day'], 0, 10), 'node' => $r['name'] ?: ('#' . (int)$r['node_id']), 'rate' => $rate,
-                'u' => (int)round((int)$r['u'] / $rate), 'd' => (int)round((int)$r['d'] / $rate), 'total' => (int)$r['u'] + (int)$r['d'], 'reqs' => (int)$r['reqs']];
+                'u' => (int)round((int)$r['u'] / $rate), 'd' => (int)round((int)$r['d'] / $rate), 'total' => (int)$r['u'] + (int)$r['d'], 'reqs' => (int)$r['reqs'], 'reqs_udp' => (int)$r['reqs_udp']];
         }
     }
     return ['days' => array_map(fn($k, $v) => ['day' => $k] + $v, array_keys($days), $days), 'nodes' => array_values($nodes), 'logs' => $logs];

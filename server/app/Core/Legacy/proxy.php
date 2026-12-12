@@ -877,6 +877,10 @@ function pxNodeConfig(array $node): array {
     if (is_array($cc) && ($cc['cert_mode'] ?? 'none') !== 'none') $r['cert_config'] = $cc;
     pxoForNode($node, $r);   // 11.11: outbounds + đường ra mặc định
     $r['base_config'] = pxIntervals();
+    // 2.49: FairShare (0 = node tự đo băng thông, -1 = tắt), nhật ký truy cập ngắn hạn, nguồn danh sách chặn quảng cáo
+    if ((int)($node['fair_share_mbps'] ?? 0) !== 0) $r['fair_share_mbps'] = (int)$node['fair_share_mbps'];
+    if (!empty($node['access_trail'])) $r['access_trail'] = true;
+    if (($al = trim((string)setting('adblock_list', ''))) !== '') $r['adblock_list'] = $al;
     // Bỏ mọi null: levals-node khai báo nhiều trường là String không-Option và không nhận null (gửi qua cả HTTP lẫn WebSocket sync.config)
     return pxStripNull($r);
 }
@@ -892,7 +896,10 @@ function pxNodeUsers(array $node): array {
     return $list;
 }
 function pxNodeUsersLoad(array $node): array {   // 11.50: node tắt → node không nhận ai (khách đang dùng bị ngắt ở lần node kéo danh sách kế tiếp)
-    $sql = 'SELECT id, uuid, speed_limit, device_limit, tcp_limit FROM px_users WHERE enabled = 1 AND (expired_at IS NULL OR expired_at > ?) AND (transfer_enable = 0 OR u + d < transfer_enable)';
+    // 2.49: AdShield — khách bật riêng hoặc gói của khách bật
+    $ad = function_exists('insCol') && insCol('px_users', 'adblock') && insCol('pt_plans', 'adblock')
+        ? ', CASE WHEN adblock = 1 OR EXISTS (SELECT 1 FROM pt_accounts a JOIN pt_plans p ON p.id = a.plan_id WHERE a.px_user_id = px_users.id AND p.adblock = 1) THEN 1 ELSE 0 END AS ad' : '';
+    $sql = 'SELECT id, uuid, speed_limit, device_limit, tcp_limit' . $ad . ' FROM px_users WHERE enabled = 1 AND (expired_at IS NULL OR expired_at > ?) AND (transfer_enable = 0 OR u + d < transfer_enable)';
     if (function_exists('secSuspendSqlExclude')) $sql .= secSuspendSqlExclude();   // 2.37: khách đang tạm ngưng
     $args = [lnow()];
     // node cha nhận cả người dùng được phép đi qua các node trung chuyển của nó (nếu không, người đó qua transit sẽ bị từ chối)
@@ -903,7 +910,7 @@ function pxNodeUsersLoad(array $node): array {   // 11.50: node tắt → node k
     if (!$all && $groups) { $sql .= ' AND (group_id IS NULL OR group_id IN (' . implode(',', array_map('intval', array_unique($groups))) . '))'; }
     $sql .= ' ORDER BY id';
     $s = db()->prepare($sql); $s->execute($args);
-    return array_map(fn($r) => ['id' => (int)$r['id'], 'uuid' => $r['uuid'], 'speed_limit' => (int)$r['speed_limit'], 'device_limit' => (int)$r['device_limit'], 'tcp_limit' => (int)($r['tcp_limit'] ?? 0)], $s->fetchAll());
+    return array_map(fn($r) => ['id' => (int)$r['id'], 'uuid' => $r['uuid'], 'speed_limit' => (int)$r['speed_limit'], 'device_limit' => (int)$r['device_limit'], 'tcp_limit' => (int)($r['tcp_limit'] ?? 0)] + (!empty($r['ad']) ? ['adblock' => true] : []), $s->fetchAll());
 }
 
 /* ======================= API cho node ======================= */
@@ -1166,6 +1173,43 @@ function pxOnlineTouch(array $n, $online, bool $hadAlive): void {
         $pdo->prepare('UPDATE px_users SET last_online_at = ? WHERE id IN (' . $in . ')')->execute([lnow()]);
     } elseif (!$hadAlive) $pdo->prepare('DELETE FROM px_alive WHERE node_id = ?')->execute([$n['id']]);
 }
+/** 2.44 Levals ExitCheck™: IP ra / quốc gia node đo qua Cloudflare trace (levals-node ≥ 0.51) */
+function pxExitClean($ex): ?array {
+    if (!is_array($ex)) return null;
+    $ip = (string)($ex['ip'] ?? '');
+    $out = ['ip' => filter_var($ip, FILTER_VALIDATE_IP) ? $ip : null,
+        'loc' => preg_match('/^[A-Z]{2}$/', $l = strtoupper((string)($ex['loc'] ?? ''))) ? $l : null,
+        'colo' => preg_match('/^[A-Z0-9]{2,8}$/', $c = strtoupper((string)($ex['colo'] ?? ''))) ? $c : null,
+        'age_s' => max(0, (int)($ex['age_s'] ?? 0))];
+    if (!empty($ex['error'])) $out['error'] = mb_substr((string)$ex['error'], 0, 160);
+    return $out['ip'] || isset($out['error']) ? $out : null;
+}
+/** 2.44: ghi sự cố khi outbound rớt / hồi phục (cầu dao SeamlessOut đổi trạng thái) + giữ mốc down_since cho Automation; 2.45: IP ra đổi */
+function pxOutTransitions(array $n, array &$outs): void {
+    $prev = is_array($n['metrics']['outbounds'] ?? null) ? $n['metrics']['outbounds'] : [];
+    foreach ($outs as $tag => &$o) {
+        $p = is_array($prev[$tag] ?? null) ? $prev[$tag] : [];
+        // 2.45: IP ra đổi (nhà cung cấp IP dân cư / WARP tự xoay IP, đổi quốc gia) → sự cố + mốc cho Automation
+        $pi = $p['exit']['ip'] ?? null; $ni = $o['exit']['ip'] ?? null;
+        if (isset($o['exit']) && !isset($o['exit']['ip']) && $pi) $o['exit'] = ['ip' => $pi, 'loc' => $p['exit']['loc'] ?? null] + $o['exit'];   // đo lỗi tạm thời: giữ IP cũ, không coi là đổi
+        if ($pi && $ni && $pi !== $ni) {
+            $pl = $p['exit']['loc'] ?? null; $nl = $o['exit']['loc'] ?? null;
+            $o['exit_change'] = ['at' => time(), 'from' => $pi, 'to' => $ni, 'from_loc' => $pl, 'to_loc' => $nl];
+            if (function_exists('opsEvent')) opsEvent((int)$n['id'], 'exit', $pl && $nl && $pl !== $nl ? 'error' : 'warn', "IP ra của $tag đổi $pi → $ni" . ($pl && $nl && $pl !== $nl ? " (quốc gia $pl → $nl)" : ''));
+        } elseif (is_array($p['exit_change'] ?? null) && time() - (int)($p['exit_change']['at'] ?? 0) < 86400) $o['exit_change'] = $p['exit_change'];
+        if (!isset($o['seamless'])) continue;
+        // 2.47: LatencyWatch — đường ra chậm / rớt bất thường so với 24 giờ trước (dấu hiệu ISP bóp)
+        $dw = $p['seamless']['degraded'] ?? null; $dn = $o['seamless']['degraded'] ?? null;
+        if ($dn && !$dw && function_exists('opsEvent')) { opsEvent((int)$n['id'], 'latency', 'warn', "Outbound $tag chậm bất thường: $dn"); if (function_exists('mindTg')) mindTg($n, "🐢 Outbound $tag chậm bất thường: $dn"); }
+        elseif (!$dn && $dw && function_exists('opsEvent')) opsEvent((int)$n['id'], 'latency', 'info', "Outbound $tag trở lại bình thường");
+        $was = !empty($p['seamless']['open']); $now = !empty($o['seamless']['open']);
+        if ($now) $o['down_since'] = $was && !empty($p['down_since']) ? (int)$p['down_since'] : time();
+        if ($was === $now || !function_exists('opsEvent')) continue;
+        if ($now) opsEvent((int)$n['id'], 'outbound', 'error', "Outbound $tag rớt — " . (!empty($o['seamless']['sticky']) ? 'đang giữ cố định IP ra, khách chờ đường hồi' : 'node chuyển kết nối mới sang đường dự phòng (nếu có)'));
+        else opsEvent((int)$n['id'], 'outbound', 'info', "Outbound $tag hồi phục" . (!empty($p['down_since']) ? ' sau ' . (function_exists('secDur') ? secDur(max(0, time() - (int)$p['down_since'])) : (time() - (int)$p['down_since']) . 's') : ''));
+    }
+    unset($o);
+}
 function pxStatus(array $n, $st, $metrics = null): void {
     if (is_array($st) && $st) {
         $s = ['cpu' => round((float)($st['cpu'] ?? 0), 1), 'mem' => ['total' => (int)pxGet($st, 'mem.total', 0), 'used' => (int)pxGet($st, 'mem.used', 0)],
@@ -1229,12 +1273,23 @@ function pxStatus(array $n, $st, $metrics = null): void {
                 ];
                 if (is_array($sm = $oInfo['seamless'] ?? null)) $outs[$cleanTag]['seamless'] = [   // 2.42: Levals SeamlessOut™ (levals-node ≥ 0.49)
                     'srtt_ms' => is_numeric($sm['srtt_ms'] ?? null) ? (int)$sm['srtt_ms'] : null, 'rttvar_ms' => (int)($sm['rttvar_ms'] ?? 0), 'hedge_ms' => (int)($sm['hedge_ms'] ?? 0),
-                    'fails' => (int)($sm['fails'] ?? 0), 'open' => !empty($sm['open']), 'opens' => (int)($sm['opens'] ?? 0)];
+                    'fails' => (int)($sm['fails'] ?? 0), 'open' => !empty($sm['open']), 'opens' => (int)($sm['opens'] ?? 0),
+                    'sticky' => !empty($sm['sticky']), 'hold_left_s' => max(0, (int)($sm['hold_left_s'] ?? 0)),   // 2.43: chế độ giữ IP + thời gian còn giữ dự phòng (levals-node ≥ 0.50)
+                    'hourly' => insHourlyClean($sm['hourly'] ?? null), 'degraded' => is_string($sm['degraded'] ?? null) ? mb_substr($sm['degraded'], 0, 120) : null];   // 2.47: LatencyWatch (levals-node ≥ 0.57)
+                if (($ex = pxExitClean($oInfo['exit'] ?? null)) !== null) $outs[$cleanTag]['exit'] = $ex;   // 2.44: IP ra + quốc gia (levals-node ≥ 0.51)
             }
+            pxOutTransitions($n, $outs);
             if ($outs) $m['outbounds'] = $outs;
         } elseif (is_array($n['metrics']['outbounds'] ?? null)) {
             $m['outbounds'] = $n['metrics']['outbounds'];
         }
+        if (function_exists('mindClean') && ($mi = mindClean($metrics['mind'] ?? null)) !== null) { mindTransitions($n, $mi, $n['metrics']['mind'] ?? null); $m['mind'] = $mi; }   // 2.46: NodeMind (levals-node ≥ 0.53)
+        elseif (is_array($n['metrics']['mind'] ?? null)) $m['mind'] = $n['metrics']['mind'];
+        if (function_exists('insDiagIn')) insDiagIn($n, $metrics['diag'] ?? null);   // 2.49: kết quả chẩn đoán từ xa
+        if (is_array($bw = $metrics['bandwidth'] ?? null) && ($mb = (int)($bw['down_mbps'] ?? 0)) > 0) $m['bandwidth'] = ['down_mbps' => min($mb, 1000000), 'at' => (int)($bw['at'] ?? time())];   // 2.49: BandwidthProbe
+        elseif (is_array($n['metrics']['bandwidth'] ?? null)) $m['bandwidth'] = $n['metrics']['bandwidth'];
+        if (($ex = pxExitClean($metrics['exit_direct'] ?? null)) !== null) $m['exit_direct'] = $ex;   // 2.44: IP ra khi đi thẳng = IP VPS
+        elseif (is_array($n['metrics']['exit_direct'] ?? null)) $m['exit_direct'] = $n['metrics']['exit_direct'];
         if (isset($metrics['unlock']) && is_array($metrics['unlock'])) {
             $u = $metrics['unlock'];
             $svcs = [];
@@ -1355,7 +1410,8 @@ function pxNodeApi(string $what): never {
             if (!pxPushOnce($n, $in['push_id'] ?? null, fn() => pxTrafficIn($n, $trafficPayload))) $restOtaReply(['data' => true, 'duplicate' => true]);
             if (!$trafficPayload) db()->prepare('UPDATE px_nodes SET online = 0 WHERE id = ? AND online != 0')->execute([$n['id']]);
             $restOtaReply(['data' => true]);
-        case 'reqs': opsReqsIn($n, $in['reqs'] ?? null); pxReply(['data' => true]);   // Levals RequestMeter™ (levals-node ≥ 0.48)
+        case 'reqs': opsReqsIn($n, $in['reqs'] ?? null, $in['udp'] ?? null); pxReply(['data' => true]);   // Levals RequestMeter™ (levals-node ≥ 0.48)
+        case 'mind': pxTouch($n, true); if (function_exists('opsMindIn')) opsMindIn($n, $in['abuse'] ?? null); pxReply(['data' => true]);   // 2.46: Levals NodeMind™ (levals-node ≥ 0.53)
         case 'audit': pxTouch($n, true); secAuditIn($n, is_array($in['hits'] ?? null) ? $in['hits'] : []); pxReply(['data' => true]);   // Levals AuditGuard™
         case 'alive': pxTouch($n, true); pxAlive($n, array_diff_key($in, array_flip(['token', 'node_id', 'node_type', 'machine_id', '__px']))); pxReply(['data' => true]);
         case 'alivelist':
@@ -1442,6 +1498,7 @@ function pxUserServers(array $u): array {
         $n['__last_check'] = $src['last_check_at'] ?? null;
         $n['__load'] = (int)($src['online'] ?? 0);
         $n['__cpu'] = (float)(is_array($src['status'] ?? null) ? ($src['status']['cpu'] ?? 0) : 0);
+        $n['__q'] = function_exists('insQualityScore') ? insQualityScore($src['metrics'] ?? null) : null;   // 2.48: độ trễ / lỗi đo trên node
         $out[] = $n;
     }
     return $out;
@@ -1451,7 +1508,7 @@ function pxUserServers(array $u): array {
  *  ưu tiên cùng quốc gia khách rồi tải thấp. Không bao giờ trả rỗng. Tắt bằng px_sub_smart = 0. */
 function pxSmartOrder(array $servers, ?array $u = null): array {
     if (function_exists('schedOrder') && ($o = schedOrder($servers, $u)) !== null) return $o;   // 2.39: Levals SmartScheduler™
-    $strip = static fn(array $n): array => array_diff_key($n, ['__last_check' => 1, '__load' => 1, '__cpu' => 1]);
+    $strip = static fn(array $n): array => array_diff_key($n, ['__last_check' => 1, '__load' => 1, '__cpu' => 1, '__q' => 1]);
     if (count($servers) < 2 || (string)setting('px_sub_smart', '1') !== '1') return array_map($strip, $servers);
     $deadSec = max(60, (int)setting('px_sub_dead_sec', '600'));
     $now = time();
@@ -1469,16 +1526,21 @@ function pxSmartOrder(array $servers, ?array $u = null): array {
             'load' => (int)($n['__load'] ?? 0),
             'cpu' => (float)($n['__cpu'] ?? 0),
             'sort' => (int)($n['sort'] ?? 0),
+            'q' => $n['__q'] ?? null,
         ];
     }
+    // 2.48: xếp theo chất lượng (LatencyWatch) — gom theo bậc 50 ms để chênh lệch nhỏ không lấn thứ tự theo tải; node chưa có số liệu lấy mức giữa
+    $qs = array_values(array_filter(array_column($scored, 'q'), fn($v) => $v !== null)); sort($qs);
+    $qmid = $qs ? $qs[intdiv(count($qs), 2)] : 0; $qOn = function_exists('insQualityOn') && insQualityOn();
+    foreach ($scored as &$x) $x['qb'] = $qOn ? intdiv((int)($x['q'] ?? $qmid), 50) : 0; unset($x);
     // Có ít nhất 1 node sống → loại node đã chết (vẫn giữ node chưa từng báo cáo để không ẩn node mới).
     if (array_filter($scored, fn($x) => $x['alive'])) {
         $scored = array_values(array_filter($scored, fn($x) => $x['alive'] || $x['known'] === 0));
     }
     usort($scored, fn($a, $b) =>
-        [$b['alive'], $b['known'], $b['same'], $a['load'], $a['cpu'], $a['sort'], $a['i']]
+        [$b['alive'], $b['known'], $b['same'], $a['qb'], $a['load'], $a['cpu'], $a['sort'], $a['i']]
         <=>
-        [$a['alive'], $a['known'], $a['same'], $b['load'], $b['cpu'], $b['sort'], $b['i']]
+        [$a['alive'], $a['known'], $a['same'], $b['qb'], $b['load'], $b['cpu'], $b['sort'], $b['i']]
     );
     return array_map(function ($x) { $n = $x['n']; unset($n['__last_check'], $n['__load'], $n['__cpu']); return $n; }, $scored);
 }
@@ -1815,6 +1877,7 @@ function pxPanelUrl(): string {
 function pxUserRow(array $r): array {
     foreach (['id', 'group_id', 'transfer_enable', 'u', 'd', 'speed_limit', 'device_limit', 'tcp_limit', 'reset_day', 'enabled', 'addon', 'reset_month'] as $k) if (array_key_exists($k, $r)) $r[$k] = $r[$k] === null ? null : (int)$r[$k];
     $r['tcp_limit'] = (int)($r['tcp_limit'] ?? 0);
+    $r['adblock'] = !empty($r['adblock']);   // 2.49: AdShield
     $r['enabled'] = (bool)$r['enabled'];
     return $r;
 }
@@ -2505,6 +2568,10 @@ function proxyRoute(string $action): void {
             $due = $mode || !empty(pxDdnsState($before)['applied']);   // lưu node → đồng bộ lại (tick làm trong ~5 giây)
             db()->prepare('UPDATE px_nodes SET ddns = ?, ddns_ips = ?' . ($due ? ', ddns_due = 1' : '') . ' WHERE id = ?')->execute([$mode, $ips ?: null, $id]);
         } elseif ($id && ($b = pxNode($id)) && !empty(pxDdnsState($b)['host']) && pxDdnsHost($b) !== (pxDdnsState($b)['host'] ?? null)) db()->prepare('UPDATE px_nodes SET ddns_due = 1 WHERE id = ?')->execute([$id]);
+        if (array_key_exists('fair_share_mbps', $in) && function_exists('insCol') && insCol('px_nodes', 'fair_share_mbps')) {   // 2.49: FairShare + nhật ký truy cập theo node
+            $fs = (int)$in['fair_share_mbps']; $fs = $fs < 0 ? -1 : min(400000, $fs);
+            db()->prepare('UPDATE px_nodes SET fair_share_mbps = ?, access_trail = ? WHERE id = ?')->execute([$fs, !empty($in['access_trail']) && !$parent ? 1 : 0, $id]);
+        }
         if (array_key_exists('country', $in)) { $cc = strtoupper(trim((string)$in['country'])); db()->prepare('UPDATE px_nodes SET country = ? WHERE id = ?')->execute([preg_match('/^[A-Z]{2}$/', $cc) ? $cc : null, $id]); }   // 11.32
         if (array_key_exists('machine_id', $in)) { $mid = (int)$in['machine_id']; db()->prepare('UPDATE px_nodes SET machine_id = ? WHERE id = ?')->execute([$mid && !$parent && pxMachine($mid) ? $mid : null, $id]); }   // 11.13
         // 11.27 (như Xboard): hạn mức lưu lượng riêng (GB, trống / 0 = không giới hạn) + hệ số theo khung giờ
@@ -2974,6 +3041,10 @@ function proxyRoute(string $action): void {
             db()->prepare('INSERT INTO px_users (name, group_id, transfer_enable, expired_at, speed_limit, device_limit, tcp_limit, reset_day, enabled, note, updated_at, uuid, token, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
                 ->execute([...$vals, $uuid, bin2hex(random_bytes(16)), lnow()]);
             $id = (int)db()->lastInsertId(); adminLog('px_user', "thêm người dùng proxy #$id $name");
+        }
+        if (array_key_exists('adblock', $in) && function_exists('insCol') && insCol('px_users', 'adblock')) {   // 2.49: AdShield
+            db()->prepare('UPDATE px_users SET adblock = ? WHERE id = ?')->execute([!empty($in['adblock']) ? 1 : 0, $id]);
+            if (function_exists('pxUsersBump')) pxUsersBump();
         }
         out(['ok' => true, 'id' => $id, 'users' => pxUsersOut()]);
 

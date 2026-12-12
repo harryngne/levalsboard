@@ -90,9 +90,9 @@ function ptUsersAdminRoute(string $action, string $me): void {
         $iv = db()->prepare('SELECT a.id, a.email, a.plan_id, a.created_at, p.name AS plan FROM pt_accounts a LEFT JOIN pt_plans p ON p.id = a.plan_id WHERE a.invited_by = ? ORDER BY a.id DESC LIMIT 200'); $iv->execute([$a['id']]);
         $traffic = []; $alive = [];
         if ($a['px_user_id']) {
-            $t = db()->prepare('SELECT s.day, s.node_id, n.name AS node, SUM(s.u) AS u, SUM(s.d) AS d' . (function_exists('opsHasReqs') && opsHasReqs() ? ', SUM(s.reqs) AS reqs' : ', 0 AS reqs') . ' FROM px_stat s LEFT JOIN px_nodes n ON n.id = s.node_id WHERE s.user_id = ? AND s.day >= ? GROUP BY s.day, s.node_id, n.name ORDER BY s.day DESC, d DESC');
+            $t = db()->prepare('SELECT s.day, s.node_id, n.name AS node, SUM(s.u) AS u, SUM(s.d) AS d' . (function_exists('opsHasReqs') && opsHasReqs() ? ', SUM(s.reqs) AS reqs' : ', 0 AS reqs') . (function_exists('opsHasReqsUdp') && opsHasReqsUdp() ? ', SUM(s.reqs_udp) AS reqs_udp' : ', 0 AS reqs_udp') . ' FROM px_stat s LEFT JOIN px_nodes n ON n.id = s.node_id WHERE s.user_id = ? AND s.day >= ? GROUP BY s.day, s.node_id, n.name ORDER BY s.day DESC, d DESC');
             $t->execute([$a['px_user_id'], gmdate('Y-m-d', time() - 30 * 86400)]);
-            $traffic = array_map(fn($r) => ['day' => $r['day'], 'node' => $r['node'] ?? ('#' . $r['node_id']), 'u' => (int)$r['u'], 'd' => (int)$r['d'], 'reqs' => (int)$r['reqs']], $t->fetchAll());
+            $traffic = array_map(fn($r) => ['day' => $r['day'], 'node' => $r['node'] ?? ('#' . $r['node_id']), 'u' => (int)$r['u'], 'd' => (int)$r['d'], 'reqs' => (int)$r['reqs'], 'reqs_udp' => (int)$r['reqs_udp']], $t->fetchAll());
             $since = gmdate('Y-m-d H:i:s', time() - 3 * pxIntervals()['push_interval'] - 60);
             $al = db()->prepare('SELECT a.node_id, a.ips, a.at, n.name FROM px_alive a LEFT JOIN px_nodes n ON n.id = a.node_id WHERE a.user_id = ? AND a.at > ?'); $al->execute([$a['px_user_id'], $since]);
             foreach ($al->fetchAll() as $r) foreach (pxJ($r['ips'], []) as $ip) $alive[] = ['ip' => (string)$ip, 'node' => $r['name'] ?? ('#' . $r['node_id']), 'at' => iso($r['at'])];

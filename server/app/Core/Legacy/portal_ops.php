@@ -152,6 +152,11 @@ function opsTick(): array {
         $s = $pdo->prepare('SELECT id, name FROM px_nodes WHERE maintenance = 1 AND maint_until IS NOT NULL AND maint_until <= ?'); $s->execute([lnow()]);
         foreach ($s->fetchAll() as $r) { opsMaintenance((int)$r['id'], false, '', null, 'tự động (hết giờ bảo trì)'); $done[] = 'maint_end:' . $r['id']; }
         $done = array_merge($done, opsAutoRun($nodes));
+        if (function_exists('mindTick')) $done = array_merge($done, mindTick());   // 2.46: AI tự phân tích sự cố NodeMind
+        if (function_exists('mindTgFlush')) $done = array_merge($done, mindTgFlush());   // 2.47: tin Telegram NodeMind đã dồn
+        if (function_exists('insAnomTick')) $done = array_merge($done, insAnomTick());   // 2.47: khách dùng bất thường (mỗi giờ)
+        if (function_exists('insWeeklyTick')) $done = array_merge($done, insWeeklyTick());   // 2.48: báo cáo tuần qua Telegram
+        if (function_exists('insMaintTick')) $done = array_merge($done, insMaintTick());   // 2.49: lịch bảo trì
         if ((int)gmdate('i') === 7) {   // dọn mỗi giờ
             $pdo->prepare('DELETE FROM px_node_metrics WHERE at < ?')->execute([gmdate('Y-m-d H:i', time() - 3 * 86400)]);
             $pdo->prepare('DELETE FROM px_node_events WHERE created_at < ?')->execute([gmdate('Y-m-d H:i:s', time() - 90 * 86400)]);
@@ -284,9 +289,9 @@ function opsErrorLog(int $lim): array {
 /* ======================= 4. AI Agent ======================= */
 const OPS_AGENTS = [
     'system' => ['Phân tích tình trạng hệ thống', ['nodes', 'users', 'alerts', 'events']],
-    'node' => ['Phát hiện node bất thường', ['nodes', 'events', 'metrics']],
+    'node' => ['Phát hiện node bất thường', ['nodes', 'events', 'metrics', 'mind']],
     'traffic' => ['Phát hiện lưu lượng bất thường', ['traffic', 'top_users', 'nodes']],
-    'security' => ['Phát hiện hành vi đáng ngờ', ['logins', 'audit', 'top_users']],
+    'security' => ['Phát hiện hành vi đáng ngờ', ['logins', 'audit', 'top_users', 'mind']],
     'support' => ['Phân tích lỗi người dùng', ['tickets', 'errors', 'events']],
     'config' => ['Phân tích cấu hình node', ['configs', 'nodes']],
     'performance' => ['Đề xuất tối ưu tài nguyên', ['nodes', 'metrics', 'traffic']],
@@ -296,6 +301,9 @@ const OPS_AI_ACTIONS = [
     'node_maintenance' => ['nodes', 'Bật / tắt bảo trì node'],
     'node_sync' => ['nodes', 'Đồng bộ lại cấu hình node'],
     'node_disable' => ['nodes', 'Tắt node'],
+    'node_flush_dns' => ['nodes', 'Xoá bộ nhớ đệm DNS trên node'],   // 2.46: lệnh NodeMind (levals-node ≥ 0.53)
+    'node_reprobe' => ['nodes', 'Đo lại ngay các outbound đang rớt trên node'],
+    'node_restart' => ['nodes', 'Khởi động lại node'],
     'user_suspend' => ['customers', 'Tạm ngưng khách'],
     'user_resume' => ['customers', 'Mở lại khách'],
     'notify_admin' => ['settings', 'Gửi cảnh báo Telegram cho quản trị'],
@@ -311,6 +319,10 @@ function opsAiContext(array $parts, string $question = ''): array {
     if (in_array('metrics', $parts, true)) {
         try { $s = $pdo->prepare('SELECT node_id, MAX(cpu) AS cpu_max, AVG(cpu) AS cpu_avg, MAX(mem) AS mem_max, AVG(mem) AS mem_avg, MAX(up + down) AS bw_max, AVG(conns) AS conns_avg FROM px_node_metrics WHERE at >= ? GROUP BY node_id'); $s->execute([gmdate('Y-m-d H:i', time() - 6 * 3600)]);
             $c['metrics_6h'] = array_map(fn($r) => array_map(fn($v) => is_numeric($v) ? round((float)$v, 1) : $v, $r), $s->fetchAll()); } catch (\Throwable $e) {}
+    }
+    if (in_array('mind', $parts, true)) {   // 2.46: chẩn đoán NodeMind + lạm dụng 24h
+        try { foreach ($pdo->query('SELECT id, name, metrics FROM px_nodes WHERE parent_id IS NULL')->fetchAll() as $r) { $m = json_decode((string)$r['metrics'], true) ?: []; if (!empty($m['mind'])) $c['nodemind'][] = ['node_id' => (int)$r['id'], 'node' => $r['name'], 'checks' => $m['mind']['checks'] ?? [], 'actions' => array_slice($m['mind']['actions'] ?? [], 0, 5)]; } } catch (\Throwable $e) {}
+        $c['abuse_24h'] = array_map(fn($e) => [$e['at'], $e['node'], $e['message']], array_values(array_filter(opsEventsList(['limit' => 200]), fn($e) => $e['kind'] === 'abuse' && strtotime($e['at']) >= time() - 86400)));
     }
     if (in_array('traffic', $parts, true)) { $c['traffic_7d'] = opsTrafficChart('7d'); $c['traffic_24h'] = opsTrafficChart('24h'); }
     if (in_array('top_users', $parts, true)) {
@@ -395,7 +407,14 @@ function opsAiExec(array $me, int $id, int $i): array {
     if (strtotime($row['created_at'] . ' UTC') < time() - 3600) fail('Đề xuất đã quá 1 giờ — hãy hỏi lại AI với số liệu mới.');
     $need = OPS_AI_ACTIONS[$a['type']][0] ?? null; $perms = secPermsOf($me);
     if (!$need || ($perms !== null && !in_array($need, $perms, true))) fail('Bạn chưa được cấp quyền cho hành động này.', 403);
-    $by = 'AI Agent · xác nhận bởi ' . $me['email']; $GLOBALS['ADMIN_ACTOR'] = $by;
+    $msg = opsAiRun($a, 'AI Agent · xác nhận bởi ' . $me['email']);
+    $res[$i] = ['ok' => true, 'msg' => $msg, 'by' => $me['email'], 'at' => gmdate('c')];
+    db()->prepare('UPDATE pt_ai_actions SET results = ? WHERE id = ?')->execute([json_encode($res, JSON_UNESCAPED_UNICODE), $id]);
+    return ['ok' => true, 'msg' => $msg];
+}
+/** Chạy một hành động AI đã chuẩn hoá (dùng cho xác nhận tay, tự chạy việc an toàn, và yêu cầu đã được duyệt) */
+function opsAiRun(array $a, string $by): string {
+    $GLOBALS['ADMIN_ACTOR'] = $by;
     switch ($a['type']) {
         case 'node_maintenance': opsMaintenance((int)$a['node_id'], !empty($a['on']), $a['reason'], null, $by); $msg = (!empty($a['on']) ? 'Đã bật' : 'Đã tắt') . " bảo trì {$a['node']}"; break;
         case 'node_sync': opsSync((int)$a['node_id'], $by); $msg = "Đã yêu cầu đồng bộ {$a['node']}"; break;
@@ -404,11 +423,14 @@ function opsAiExec(array $me, int $id, int $i): array {
             secSuspend($acc, secSuspendUntil(['amount' => $a['amount'], 'unit' => $a['unit']]), 'service', $a['reason'], 'Đề xuất của AI Agent', true, false, $by); $msg = "Đã tạm ngưng {$a['user']} {$a['amount']} " . SEC_SUSP_UNITS[$a['unit']]; break;
         case 'user_resume': $acc = ptAcc((int)$a['account_id']); if (!$acc) fail('Không còn khách này.', 404); secResume($acc, $by); $msg = "Đã mở lại {$a['user']}"; break;
         case 'notify_admin': ptAdminTg("🤖 AI Agent: {$a['text']}"); $msg = 'Đã gửi cảnh báo'; break;
+        case 'node_flush_dns': case 'node_reprobe':   // 2.46: lệnh an toàn gửi xuống node qua X-Levals-Cmd
+            $cmd = $a['type'] === 'node_flush_dns' ? 'flush_dns' : 'reprobe'; guardNodeCmd((int)$a['node_id'], $cmd);
+            opsEvent((int)$a['node_id'], 'ai', 'info', OPS_AI_ACTIONS[$a['type']][1] . " · $by" . ($a['reason'] ? " — {$a['reason']}" : '')); adminLog('px_node', "$cmd node #{$a['node_id']} (AI)");
+            $msg = "Đã gửi lệnh $cmd tới {$a['node']}"; break;
+        case 'node_restart': $r = guardRestart((int)$a['node_id'], 'agent', $by); $msg = $r['message'] ?? "Đã gửi lệnh khởi động lại {$a['node']}"; break;
         default: fail('Hành động không hợp lệ.');
     }
-    $res[$i] = ['ok' => true, 'msg' => $msg, 'by' => $me['email'], 'at' => gmdate('c')];
-    db()->prepare('UPDATE pt_ai_actions SET results = ? WHERE id = ?')->execute([json_encode($res, JSON_UNESCAPED_UNICODE), $id]);
-    return ['ok' => true, 'msg' => $msg];
+    return $msg;
 }
 /** Phát hiện nhanh không cần AI (luôn có, kể cả khi chưa cấu hình AI) */
 function opsFindings(): array {
@@ -426,7 +448,8 @@ function opsFindings(): array {
 
 /* ======================= 5. Automation Engine ======================= */
 const OPS_TRIGGERS = ['node_offline' => 'Node mất kết nối quá N phút', 'node_cpu' => 'CPU node vượt ngưỡng', 'node_mem' => 'RAM node vượt ngưỡng', 'node_disk' => 'Ổ đĩa node vượt ngưỡng',
-    'user_traffic' => 'Khách dùng quá X GB trong ngày', 'audit_hits' => 'Khách vi phạm kiểm duyệt N lần / giờ', 'login_fail' => 'Đăng nhập sai N lần / 15 phút (toàn hệ thống)'];
+    'user_traffic' => 'Khách dùng quá X GB trong ngày', 'audit_hits' => 'Khách vi phạm kiểm duyệt N lần / giờ', 'login_fail' => 'Đăng nhập sai N lần / 15 phút (toàn hệ thống)',
+    'out_down' => 'Outbound rớt quá N phút', 'exit_change' => 'IP ra của outbound bị đổi'];
 const OPS_ACTIONS = ['notify' => 'Báo Telegram quản trị', 'node_maintenance' => 'Bật bảo trì node', 'user_suspend' => 'Tạm ngưng khách'];
 function opsAutoRun(array $nodes): array {
     try { $rules = db()->query('SELECT * FROM px_auto_rules WHERE enabled = 1')->fetchAll(); } catch (\Throwable $e) { return []; }
@@ -457,6 +480,34 @@ function opsAutoRun(array $nodes): array {
                 $nmin = max(1, (int)($p['count'] ?? 20));
                 try { $s = $pdo->prepare('SELECT l.user_id, x.name, COUNT(*) AS n FROM px_audit_logs l LEFT JOIN px_users x ON x.id = l.user_id WHERE l.created_at >= ? GROUP BY l.user_id, x.name HAVING COUNT(*) >= ' . (int)$nmin); $s->execute([gmdate('Y-m-d H:i:s', time() - 3600)]);
                     foreach ($s->fetchAll() as $u) $hits[] = ['user:' . $u['user_id'], "khách {$u['name']} vi phạm kiểm duyệt {$u['n']} lần trong 1 giờ", null, (int)$u['user_id']]; } catch (\Throwable $e) {}
+                break;
+            case 'out_down':   // 2.44: cầu dao SeamlessOut của outbound mở liên tục ≥ N phút
+                $mins = max(1, (int)($p['minutes'] ?? 3));
+                try { $rows = $pdo->query('SELECT id, name, metrics, disabled, maintenance FROM px_nodes WHERE parent_id IS NULL')->fetchAll(); } catch (\Throwable $e) { $rows = []; }
+                foreach ($rows as $nr) {
+                    if (!empty($nr['disabled']) || !empty($nr['maintenance']) || ($onlyNode && $onlyNode !== (int)$nr['id'])) continue;
+                    $mx = json_decode((string)$nr['metrics'], true) ?: [];
+                    foreach ((array)($mx['outbounds'] ?? []) as $tag => $o) {
+                        if (!is_array($o) || empty($o['seamless']['open']) || empty($o['down_since']) || time() - (int)$o['down_since'] < $mins * 60) continue;
+                        if (!empty($p['tag']) && strcasecmp((string)$p['tag'], (string)$tag) !== 0) continue;
+                        $hits[] = ['out:' . $nr['id'] . ':' . $tag . ':' . (int)$o['down_since'], "outbound $tag trên node {$nr['name']} rớt ≥ $mins phút" . (!empty($o['seamless']['sticky']) ? ' (giữ cố định IP ra — khách đang lỗi kết nối)' : ''), (int)$nr['id'], null];
+                    }
+                }
+                break;
+            case 'exit_change':   // 2.45: IP ra của outbound đổi (tuỳ chọn: chỉ khi đổi quốc gia)
+                try { $rows = $pdo->query('SELECT id, name, metrics, disabled, maintenance FROM px_nodes WHERE parent_id IS NULL')->fetchAll(); } catch (\Throwable $e) { $rows = []; }
+                foreach ($rows as $nr) {
+                    if (!empty($nr['disabled']) || !empty($nr['maintenance']) || ($onlyNode && $onlyNode !== (int)$nr['id'])) continue;
+                    $mx = json_decode((string)$nr['metrics'], true) ?: [];
+                    foreach ((array)($mx['outbounds'] ?? []) as $tag => $o) {
+                        $c = is_array($o) ? ($o['exit_change'] ?? null) : null;
+                        if (!is_array($c) || time() - (int)($c['at'] ?? 0) > 900) continue;
+                        if (!empty($p['tag']) && strcasecmp((string)$p['tag'], (string)$tag) !== 0) continue;
+                        $cc = !empty($c['from_loc']) && !empty($c['to_loc']) && $c['from_loc'] !== $c['to_loc'];
+                        if (!empty($p['country_only']) && !$cc) continue;
+                        $hits[] = ['exit:' . $nr['id'] . ':' . $tag . ':' . (int)$c['at'], "IP ra của outbound $tag trên node {$nr['name']} đổi {$c['from']} → {$c['to']}" . ($cc ? " (quốc gia {$c['from_loc']} → {$c['to_loc']})" : ''), (int)$nr['id'], null];
+                    }
+                }
                 break;
             case 'login_fail':
                 $nmin = max(1, (int)($p['count'] ?? 30));
@@ -516,7 +567,24 @@ function opsAdminRoute(string $action): never {
         $perms = secPermsOf($me); if ($perms !== null && !in_array('reports', $perms, true) && !in_array('billing', $perms, true)) unset($o['money']);
         out($o);
     case 'admin_ops_node':
-        session_write_close_compat(); out(opsHealth((int)($_GET['id'] ?? 0)));
+        session_write_close_compat(); $nid = (int)($_GET['id'] ?? 0); $h = opsHealth($nid);
+        // 2.49: lịch bảo trì, băng thông đo được, FairShare, nhật ký truy cập
+        $x = db()->prepare('SELECT metrics' . (insCol('px_nodes', 'fair_share_mbps') ? ', fair_share_mbps, access_trail' : '') . ' FROM px_nodes WHERE id = ?'); $x->execute([$nid]); $r = $x->fetch() ?: [];
+        $mm = json_decode((string)($r['metrics'] ?? ''), true) ?: [];
+        out($h + ['maint_sched' => array_values(array_filter(insMaintAll(), fn($m) => (int)$m['node_id'] === $nid)), 'bandwidth' => $mm['bandwidth'] ?? null,
+            'fair_share_mbps' => (int)($r['fair_share_mbps'] ?? 0), 'access_trail' => !empty($r['access_trail']), 'diag_kinds' => INS_DIAG_KINDS]);
+    case 'admin_ops_diag':   // 2.49: chẩn đoán từ xa
+        requirePost(); $in = input(); out(insDiagStart((int)($in['node_id'] ?? 0), (string)($in['kind'] ?? ''), (string)($in['target'] ?? ''), (string)$me['email']));
+    case 'admin_ops_diag_get':
+        session_write_close_compat(); out(insDiagGet((string)($_GET['id'] ?? '')));
+    case 'admin_ops_access':   // 2.49: tra cứu truy cập của khách (nhạy cảm — quyền bảo mật)
+        requirePost(); $in = input(); out(insAccessStart((int)($in['node_id'] ?? 0), (string)($in['q'] ?? ''), (int)($in['hours'] ?? 24), (string)$me['email']));
+    case 'admin_ops_maint_sched':   // 2.49: lên lịch bảo trì + báo trước cho khách
+        requirePost(); $in = input();
+        $start = !empty($in['start']) ? (int)strtotime((string)$in['start']) : 0; if ($start <= 0) fail('Chọn giờ bắt đầu.');
+        out(['ok' => true, 'item' => insMaintAdd(int_in('node_id'), $start, (int)($in['minutes'] ?? 60), (string)($in['note'] ?? ''), (int)($in['notify_h'] ?? 2), !empty($in['notify']), (string)$me['email'])]);
+    case 'admin_ops_maint_sched_del':
+        requirePost(); insMaintDel((string)(input()['id'] ?? ''), (string)$me['email']); out(['ok' => true]);
     case 'admin_ops_events':
         session_write_close_compat(); out(['items' => opsEventsList(['node_id' => (int)($_GET['node_id'] ?? 0), 'level' => (string)($_GET['level'] ?? ''), 'limit' => 300])]);
     case 'admin_ops_maint':
@@ -552,6 +620,38 @@ function opsAdminRoute(string $action): never {
         out(opsAiAsk($me, (string)($in['agent'] ?? 'system'), (string)($in['question'] ?? ''), is_array($in['history'] ?? null) ? $in['history'] : []));
     case 'admin_ops_ai_exec':
         requirePost(); out(opsAiExec($me, int_in('id'), (int)(input()['i'] ?? -1)));
+    case 'admin_ops_ai_run':   // 2.46: chỉ chạy qua hộp duyệt (đề xuất tự động của AI NodeMind đã được chủ trang duyệt)
+        requirePost(); if (empty($GLOBALS['__appr_bypass'])) fail('Hành động này chỉ chạy sau khi chủ trang duyệt.', 403);
+        $in = input(); $s = $pdo->prepare('SELECT * FROM pt_ai_actions WHERE id = ?'); $s->execute([(int)($in['ai_id'] ?? 0)]); $row = $s->fetch();
+        $acts = $row ? (json_decode((string)$row['actions'], true) ?: []) : []; $i = (int)($in['i'] ?? -1); $a = $acts[$i] ?? null;
+        if (!$a) fail('Không còn đề xuất này.', 404);
+        $msg = opsAiRun($a, (string)($GLOBALS['__appr_actor'] ?? 'AI NodeMind'));
+        $res = json_decode((string)$row['results'], true) ?: []; $res[$i] = ['ok' => true, 'msg' => $msg, 'by' => 'approved', 'at' => gmdate('c')];
+        $pdo->prepare('UPDATE pt_ai_actions SET results = ? WHERE id = ?')->execute([json_encode($res, JSON_UNESCAPED_UNICODE), $row['id']]);
+        out(['ok' => true, 'msg' => $msg]);
+    case 'admin_ops_mind':   // 2.46: trang NodeMind
+        session_write_close_compat(); out(mindOverview());
+    case 'admin_ops_compare':   // 2.47: so sánh node
+        session_write_close_compat(); out(insCompare((int)($_GET['hours'] ?? 24)) + ['quality_sort' => insQualityOn(), 'block_ports' => implode(',', insBlockPorts())]);
+    case 'admin_ops_compare_cfg':   // 2.48: xếp node theo chất lượng + cổng dự phòng BlockWatch
+        requirePost(); if (!vpnOwner()) fail('Chỉ chủ trang mới đổi được cài đặt này.', 403);
+        $in = input();
+        if (array_key_exists('quality_sort', $in)) setSetting('px_sub_quality', !empty($in['quality_sort']) ? '1' : '0');
+        if (array_key_exists('block_ports', $in)) { $ps = array_values(array_unique(array_filter(array_map('intval', preg_split('/[\s,;]+/', (string)$in['block_ports']) ?: []), fn($x) => $x >= 1 && $x <= 65535))); if (!$ps) fail('Cần ít nhất một cổng dự phòng hợp lệ.'); setSetting('block_ports', implode(',', array_slice($ps, 0, 20))); }
+        adminLog('px_node', 'cài đặt so sánh node: xếp theo chất lượng ' . (insQualityOn() ? 'bật' : 'tắt') . ', cổng dự phòng ' . implode(',', insBlockPorts()));
+        out(['ok' => true, 'quality_sort' => insQualityOn(), 'block_ports' => implode(',', insBlockPorts())]);
+    case 'admin_ops_port_switch':   // 2.48: BlockWatch — chỉ chạy sau khi chủ trang duyệt
+        requirePost(); if (empty($GLOBALS['__appr_bypass'])) fail('Hành động này chỉ chạy sau khi chủ trang duyệt.', 403);
+        $in = input(); out(['ok' => true, 'msg' => insPortSwitch((int)($in['node_id'] ?? 0), (int)($in['from'] ?? 0), (int)($in['port'] ?? 0), (string)($GLOBALS['__appr_actor'] ?? 'BlockWatch'))]);
+    case 'admin_ops_mind_cfg':
+        requirePost(); if (!vpnOwner()) fail('Chỉ chủ trang mới đổi được cài đặt NodeMind.', 403);
+        $in = input(); $cur = mindCfg(); $kinds = [];
+        foreach (MIND_KINDS as $k => $_) { $x = is_array($in['kinds'][$k] ?? null) ? $in['kinds'][$k] : $cur['kinds'][$k];
+            $kinds[$k] = ['suggest' => !empty($x['suggest']), 'amount' => max(1, min(720, (int)($x['amount'] ?? 1))), 'unit' => in_array($x['unit'] ?? '', ['minute', 'hour', 'day'], true) ? $x['unit'] : 'hour']; }
+        setSetting('mind_cfg', json_encode(['abuse_on' => !empty($in['abuse_on']), 'triage_on' => !empty($in['triage_on']), 'kinds' => $kinds,
+            'tg_on' => !empty($in['tg_on']), 'anom_on' => !empty($in['anom_on']), 'anom_x' => max(2, min(20, (int)($in['anom_x'] ?? 3))), 'anom_min_gb' => max(1, min(1000, (int)($in['anom_min_gb'] ?? 5)))]));
+        adminLog('ai', 'cài đặt NodeMind: phát hiện lạm dụng ' . (!empty($in['abuse_on']) ? 'bật' : 'tắt') . ', AI tự phân tích ' . (!empty($in['triage_on']) ? 'bật' : 'tắt'));
+        out(['ok' => true, 'cfg' => mindCfg()]);
     case 'admin_ops_ai_cfg':   // chủ trang chọn hành động AI được phép đề xuất
         requirePost(); if (!vpnOwner()) fail('Chỉ chủ trang mới đổi được quyền của AI.', 403);
         $keys = array_values(array_intersect(array_keys(OPS_AI_ACTIONS), (array)(input()['actions'] ?? [])));
@@ -591,21 +691,37 @@ function opsHasReqs(): bool {
     return $rq['ops_has_reqs'];
 }
 /** Node gửi {"reqs": {uid: số request}} → cộng vào px_stat / px_stat_hour của ngày / giờ hiện tại */
-function opsReqsIn(array $node, $data): void {
+/** 2.45: cột reqs_udp (phần UDP trong tổng request) đã có chưa */
+function opsHasReqsUdp(): bool {
+    $rq = &rq();
+    if (!array_key_exists('ops_has_reqs_udp', $rq)) {
+        try { db()->query('SELECT reqs_udp FROM px_stat LIMIT 1'); $rq['ops_has_reqs_udp'] = true; } catch (\Throwable $e) { $rq['ops_has_reqs_udp'] = false; }
+    }
+    return $rq['ops_has_reqs_udp'];
+}
+/** Số request node gửi: `$data` = tổng (TCP + UDP) từng khách, `$udp` = phần UDP (levals-node ≥ 0.52) */
+function opsReqsIn(array $node, $data, $udp = null): void {
     if (!is_array($data) || !$data || !opsHasReqs()) return;
     $allow = function_exists('pxAllowedNodeUidMap') ? pxAllowedNodeUidMap($node) : null;
     $day = gmdate('Y-m-d'); $hr = gmdate('Y-m-d H'); $nid = (int)$node['id'];
-    $my = isMysql();
-    $sd = db()->prepare($my ? 'INSERT INTO px_stat (day, node_id, user_id, u, d, reqs) VALUES (?,?,?,0,0,?) ON DUPLICATE KEY UPDATE reqs = reqs + VALUES(reqs)'
-        : 'INSERT INTO px_stat (day, node_id, user_id, u, d, reqs) VALUES (?,?,?,0,0,?) ON CONFLICT(day, node_id, user_id) DO UPDATE SET reqs = reqs + excluded.reqs');
-    $sh = db()->prepare($my ? 'INSERT INTO px_stat_hour (hour, node_id, user_id, u, d, reqs) VALUES (?,?,?,0,0,?) ON DUPLICATE KEY UPDATE reqs = reqs + VALUES(reqs)'
-        : 'INSERT INTO px_stat_hour (hour, node_id, user_id, u, d, reqs) VALUES (?,?,?,0,0,?) ON CONFLICT(hour, node_id, user_id) DO UPDATE SET reqs = reqs + excluded.reqs');
-    $n = 0;
-    foreach ($data as $uid => $cnt) {
-        $uid = (int)$uid; $cnt = (int)$cnt;
-        if ($uid <= 0 || $cnt <= 0 || $cnt > 10000000 || ($allow !== null && !isset($allow[$uid]))) continue;
-        $sd->execute([$day, $nid, $uid, $cnt]);
-        try { $sh->execute([$hr, $nid, $uid, $cnt]); } catch (\Throwable $e) {}
-        if (++$n >= 20000) break;
-    }
+    $my = isMysql(); $hu = opsHasReqsUdp(); $udp = is_array($udp) ? $udp : [];
+    $q = function (string $tb, string $key) use ($my, $hu): string {
+        $cols = $hu ? 'reqs, reqs_udp' : 'reqs'; $vals = $hu ? '?, ?' : '?';
+        $upd = $my ? ($hu ? 'reqs = reqs + VALUES(reqs), reqs_udp = reqs_udp + VALUES(reqs_udp)' : 'reqs = reqs + VALUES(reqs)')
+            : ($hu ? 'reqs = reqs + excluded.reqs, reqs_udp = reqs_udp + excluded.reqs_udp' : 'reqs = reqs + excluded.reqs');
+        return "INSERT INTO $tb ($key, node_id, user_id, u, d, $cols) VALUES (?,?,?,0,0,$vals) " . ($my ? "ON DUPLICATE KEY UPDATE $upd" : "ON CONFLICT($key, node_id, user_id) DO UPDATE SET $upd");
+    };
+    $sd = db()->prepare($q('px_stat', 'day')); $sh = db()->prepare($q('px_stat_hour', 'hour'));
+    $n = 0; $pdo = db(); $tx = !$pdo->inTransaction() && $pdo->beginTransaction();   // một giao dịch: SQLite không fsync từng dòng
+    try {
+        foreach ($data as $uid => $cnt) {
+            $uid = (int)$uid; $cnt = (int)$cnt;
+            if ($uid <= 0 || $cnt <= 0 || $cnt > 10000000 || ($allow !== null && !isset($allow[$uid]))) continue;
+            $u = max(0, min($cnt, (int)($udp[$uid] ?? $udp[(string)$uid] ?? 0)));
+            $sd->execute($hu ? [$day, $nid, $uid, $cnt, $u] : [$day, $nid, $uid, $cnt]);
+            try { $sh->execute($hu ? [$hr, $nid, $uid, $cnt, $u] : [$hr, $nid, $uid, $cnt]); } catch (\Throwable $e) {}
+            if (++$n >= 20000) break;
+        }
+        if ($tx) $pdo->commit();
+    } catch (\Throwable $e) { if ($tx && $pdo->inTransaction()) $pdo->rollBack(); throw $e; }
 }
