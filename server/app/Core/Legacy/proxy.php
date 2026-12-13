@@ -885,6 +885,7 @@ function pxNodeConfig(array $node): array {
     if (($fo = array_values(array_filter(array_map('trim', explode(',', (string)($node['unlock_fo_outs'] ?? ''))), 'strlen'))) !== []) $r['unlock_failover_outs'] = $fo;
     if (trim((string)($node['peak_hours'] ?? '')) !== '' && (int)($node['peak_cap_mbps'] ?? 0) > 0) { $r['peak_hours'] = (string)$node['peak_hours']; $r['peak_heavy_mbps'] = (int)$node['peak_heavy_mbps']; $r['peak_cap_mbps'] = (int)$node['peak_cap_mbps']; }
     if (!empty($node['device_swap'])) $r['device_swap'] = true;   // 2.52: nhường chỗ thiết bị (levals-node ≥ 0.62)
+    if (function_exists('auNodeConfig')) auNodeConfig($node, $r);   // 2.54: AbuseGuard, AutoTune, né chặn (levals-node ≥ 0.63)
     if (!empty($node['threat_block'])) { $r['threat_block'] = true; if (($tl = trim((string)setting('px_threat_lists', ''))) !== '') $r['threat_lists'] = $tl; }   // 2.50: ThreatShield
     if (($al = trim((string)setting('adblock_list', ''))) !== '') $r['adblock_list'] = $al;
     // Bỏ mọi null: levals-node khai báo nhiều trường là String không-Option và không nhận null (gửi qua cả HTTP lẫn WebSocket sync.config)
@@ -1299,7 +1300,8 @@ function pxStatus(array $n, $st, $metrics = null): void {
         if (is_array($t = $metrics['threat'] ?? null)) $m['threat'] = ['domains' => max(0, (int)($t['domains'] ?? 0)), 'blocked' => max(0, (int)($t['blocked'] ?? 0)), 'loaded_at' => max(0, (int)($t['loaded_at'] ?? 0))];
         if (isset($metrics['quiet_hour']) && is_numeric($metrics['quiet_hour'])) $m['quiet_hour'] = max(0, min(23, (int)$metrics['quiet_hour']));
         if (function_exists('insNodeV061')) insNodeV061($n, $metrics, $m);
-        if (function_exists('insNodeV062')) insNodeV062($n, $metrics, $m);   // 2.52: chứng chỉ, Watchdog, nhường chỗ thiết bị, thống kê ứng dụng   // 2.51: mở khoá dự phòng, giờ cao điểm, ConfigGuard, IPRep (levals-node ≥ 0.61)
+        if (function_exists('insNodeV062')) insNodeV062($n, $metrics, $m);
+        if (function_exists('auNodeV063')) auNodeV063($n, $metrics, $m);   // 2.54: AbuseGuard, AutoTune, né chặn   // 2.52: chứng chỉ, Watchdog, nhường chỗ thiết bị, thống kê ứng dụng   // 2.51: mở khoá dự phòng, giờ cao điểm, ConfigGuard, IPRep (levals-node ≥ 0.61)
         elseif (isset($n['metrics']['quiet_hour'])) $m['quiet_hour'] = $n['metrics']['quiet_hour'];
         if (($ex = pxExitClean($metrics['exit_direct'] ?? null)) !== null) $m['exit_direct'] = $ex;   // 2.44: IP ra khi đi thẳng = IP VPS
         elseif (is_array($n['metrics']['exit_direct'] ?? null)) $m['exit_direct'] = $n['metrics']['exit_direct'];
@@ -2469,6 +2471,7 @@ function proxyRoute(string $action): void {
     switch ($action) {
     case 'px_node': pxNodeApi((string)($_GET['__px'] ?? ''));
     case 'px_sub': pxSubscribe((string)($_GET['token'] ?? ''));
+    case 'px_enroll': auEnrollUse((string)($_GET['token'] ?? ''));   // 2.54: cài node 1 lệnh
 
     case 'admin_px':
         requireAdmin(); session_write_close_compat();
@@ -2593,6 +2596,11 @@ function proxyRoute(string $action): void {
             if ($ph && (!$heavy || !$cap || $cap >= $heavy)) fail('Giờ cao điểm: nhập ngưỡng tải nặng và mức hạ (mức hạ phải nhỏ hơn ngưỡng).');
             $fo = array_slice(array_values(array_unique(array_filter(array_map('trim', preg_split('/[\s,]+/', (string)($in['unlock_fo_outs'] ?? ''))), fn($x) => preg_match('/^[A-Za-z0-9_.\-]{1,64}$/', $x)))), 0, 6);
             db()->prepare('UPDATE px_nodes SET peak_hours = ?, peak_heavy_mbps = ?, peak_cap_mbps = ?, unlock_fo_outs = ? WHERE id = ?')->execute([$parent ? null : (implode(',', array_slice($ph, 0, 8)) ?: null), $heavy, $cap, $parent || !$fo ? null : implode(',', $fo), $id]);
+        }
+        if (array_key_exists('auto_evade', $in) && function_exists('insCol') && insCol('px_nodes', 'auto_evade')) {   // 2.54: levals-node 0.63
+            $ep = []; foreach (preg_split('/[\s,]+/', (string)($in['evade_ports'] ?? '')) as $x) { if ($x === '') continue; if (!preg_match('/^\d{1,5}(-\d{1,5})?$/', $x)) fail('Cổng dự phòng: số hoặc khoảng, vd 443, 8443, 2053-2096.'); $ep[] = $x; }
+            db()->prepare('UPDATE px_nodes SET abuse_guard = ?, abuse_minutes = ?, auto_tune = ?, auto_evade = ?, evade_ports = ? WHERE id = ?')->execute([
+                !empty($in['abuse_guard']) && !$parent ? 1 : 0, max(5, min(1440, (int)($in['abuse_minutes'] ?? 30) ?: 30)), !empty($in['auto_tune']) && !$parent ? 1 : 0, !empty($in['auto_evade']) && !$parent ? 1 : 0, $parent || !$ep ? null : implode(',', array_slice($ep, 0, 20)), $id]);
         }
         if (array_key_exists('device_swap', $in) && function_exists('insCol') && insCol('px_nodes', 'device_swap'))   // 2.52
             db()->prepare('UPDATE px_nodes SET device_swap = ? WHERE id = ?')->execute([!empty($in['device_swap']) && !$parent ? 1 : 0, $id]);

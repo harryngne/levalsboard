@@ -421,6 +421,7 @@ function ptCreate(string $email, ?string $pass, string $inviteCode, array $extra
         ->execute([$email, $pass !== null ? password_hash($pass, PASSWORD_DEFAULT) : null, $inv['account_id'] ?? null, $extra['google_sub'] ?? null, $extra['tg_id'] ?? null, $extra['tg_name'] ?? null, ptCanon($email), clientIp(), $now, $now]);
     $id = (int)db()->lastInsertId();
     if ($inv) db()->prepare('UPDATE pt_invites SET uses = uses + 1 WHERE id = ?')->execute([$inv['id']]);
+    if (function_exists('auRiskUpdate')) { try { auRiskUpdate($id, 'đăng ký'); } catch (\Throwable $e) {} }   // 2.54: chấm điểm rủi ro
     $a = ptAcc($id);
     ptNotify($a, 'system', 'Chào mừng tới ' . ptTitle(), 'Tài khoản của bạn đã sẵn sàng. Nạp tiền và chọn gói để bắt đầu dùng.', false, false);
     ptAdminTg("👤 Khách mới: $email" . ($inv ? ' (mã mời ' . $inv['code'] . ')' : ''));
@@ -1320,6 +1321,7 @@ function ptPublicCfg(): array {
         'telegram_id' => ptCfg('pt_tg_token') !== '' && ptCfg('pt_tg_bot') !== '' && preg_match('/^(\d+):/', ptCfg('pt_tg_token'), $tgm) ? (int)$tgm[1] : null,   // 11.38: ID bot (công khai, phần trước dấu : của token) cho Telegram.Login.auth — không cần eval như widget
         'tg_group' => preg_match('#^https://t\.me/#', ptCfg('pt_tg_group')) ? ptCfg('pt_tg_group') : null,
         'methods' => ptMethods(), 'fees' => ptFees(), 'shop' => ptCfg('pt_shop_on') === '1',
+        'ai_chat' => function_exists('auCfg') && auCfg()['chat']['on'] && function_exists('ptAiOn') && ptAiOn(),   // 2.54: khung chat AI
         'fx' => array_intersect(ptMethods(), ['crypto', 'coinbase', 'paypal', 'btcpay', 'coinpay', 'jangopay']) && ptCur() !== 'USD' ? ptFxRate() : null, 'topup_min' => (int)ptCfg('pt_topup_min'), 'comm' => ptCfg('pt_comm_on') === '1' ? ['rate' => (int)ptCfg('pt_comm_rate'), 'first' => ptCfg('pt_comm_first') === '1',
         'withdraw' => ptCfg('pt_withdraw_on') !== '0', 'withdraw_min' => (int)ptCfg('pt_withdraw_min'), 'methods' => array_values(array_filter(array_map('trim', explode(',', ptCfg('pt_withdraw_methods')))))] : null,
         'wwd' => ptCfg('pt_wwd_on') === '1' && ptCfg('pt_withdraw_on') !== '0' ? ['min' => (int)ptCfg('pt_wwd_min'), 'fee' => (float)ptCfg('pt_wwd_fee'), 'methods' => array_values(array_filter(array_map('trim', explode(',', ptCfg('pt_withdraw_methods')))))] : null,   // 2.8.0
@@ -1578,6 +1580,10 @@ function portalRoute(string $action): void {
         $a = ptRequire(); session_write_close_compat(); out(insInvoice((int)($_GET['id'] ?? 0), (int)$a['id']));
     case 'pt_billing':
         $a = ptRequire(); requirePost(); out(['ok' => true, 'billing' => insBillingSave($a, input())]);
+    case 'pt_ai_chat':   // 2.54: chat AI
+        $a = ptRequire(); requirePost(); ptRate('aic:' . $a['id'], 8); $in = input(); out(auChat($a, is_array($in['history'] ?? null) ? $in['history'] : [], (string)($in['message'] ?? '')));
+    case 'pt_ai_chat_handoff':
+        $a = ptRequire(); requirePost(); ptRate('aich:' . $a['id'], 3); $in = input(); out(auChatHandoff($a, is_array($in['history'] ?? null) ? $in['history'] : [], (string)($in['subject'] ?? '')));
     case 'pt_family':   // 2.52: gói gia đình
         $a = ptRequire(); session_write_close_compat(); out(insFamilyInfo($a));
     case 'pt_family_invite':
@@ -2202,6 +2208,7 @@ const PT_KINDS = [
 function portalAdminRoute(string $action): void {
     $me = requireAdmin();
     if (str_starts_with($action, 'admin_pt_shop')) ptShopAdminRoute($action);   // 11.29
+    if (str_starts_with($action, 'admin_pt_autocx') && function_exists('auPtAdminRoute')) auPtAdminRoute($action);   // 2.54
     if ($action === 'admin_pt_order_list') ptOrdersAdminRoute($action);   // 11.30
     if (in_array($action, ['admin_pt_accounts', 'admin_pt_accounts_export', 'admin_pt_account_detail', 'admin_pt_accounts_bulk', 'admin_pt_comms', 'admin_pt_comms_review'], true)) ptUsersAdminRoute($action, (string)$me);   // 11.44
     switch ($action) {

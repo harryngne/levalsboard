@@ -169,6 +169,8 @@ function opsAiTriage(int $nodeId, string $why): ?array {
         if (in_array($a['type'], MIND_SAFE_ACTIONS, true)) {
             try { $msg = opsAiRun($a, 'AI NodeMind (tự động)'); $res[$i] = ['ok' => true, 'msg' => $msg, 'by' => 'auto', 'at' => gmdate('c')]; }
             catch (\Throwable $e) { $res[$i] = ['ok' => false, 'msg' => mb_substr($e->getMessage(), 0, 200), 'by' => 'auto', 'at' => gmdate('c')]; }
+        } elseif (function_exists('auPilotGuard') && auCfg()['autopilot']['on'] && auPilotGuard($a) === null) {   // 2.54: Autopilot toàn quyền → tự chạy
+            $res[$i] = auPilotRun($a);
         } else {
             $id = mindApproval('admin_ops_ai_run', 'admin_ops_ai_run', 'AI đề xuất: ' . OPS_AI_ACTIONS[$a['type']][1] . ' · ' . ($a['node'] ?? $a['user'] ?? '') . ' — ' . $a['reason'], ['ai_id' => $aiId, 'i' => $i], "AI NodeMind · node $nodeName");
             $res[$i] = ['ok' => true, 'msg' => $id ? "chờ duyệt (yêu cầu #$id)" : 'đã có yêu cầu giống đang chờ', 'by' => 'pending', 'at' => gmdate('c')];

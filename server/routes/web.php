@@ -18,6 +18,8 @@ Route::get('/up', fn(Request $r) => in_array($r->ip(), ['127.0.0.1', '::1'], tru
 $pxNode = fn(Request $r, string $what) => app(ApiController::class)->op($r, 'px_node', ['__px' => $what]);
 Route::match(['GET', 'POST'], '/api/v1/server/UniProxy/{what}', $pxNode)->where('what', '[a-z]+')->withoutMiddleware(ValidateCsrfToken::class);
 Route::match(['GET', 'POST'], '/api/v2/server/UniProxy/{what}', $pxNode)->where('what', '[a-z]+')->withoutMiddleware(ValidateCsrfToken::class);
+// 2.54: cài node 1 lệnh — install.sh --enroll gọi về (link dùng một lần, không cần đăng nhập)
+Route::post('/api/v1/node/enroll/{token}', fn(Request $r, string $token) => app(ApiController::class)->op($r, 'px_enroll', ['token' => $token]))->where('token', '[a-f0-9]{48}')->withoutMiddleware(ValidateCsrfToken::class);
 Route::match(['GET', 'POST'], '/api/v2/server/machine/{what}', fn(Request $r, string $what) => app(ApiController::class)->op($r, 'px_node', ['__px' => 'machine_' . $what]))->where('what', '[a-z]+')->withoutMiddleware(ValidateCsrfToken::class);   // 11.13
 Route::match(['GET', 'POST'], '/api/v2/server/{what}', $pxNode)->where('what', '[a-z]+')->withoutMiddleware(ValidateCsrfToken::class);
 // 11.12: webhook thanh toán (SePay / Casso / Stripe / NOWPayments) + bot Telegram của cổng khách — tự xác thực bằng khoá / chữ ký riêng

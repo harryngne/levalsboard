@@ -821,6 +821,7 @@ function insTrialClaim(array $a, string $deviceRaw): array {
     $dev = insTrialDevice($deviceRaw);
     if ($dev === '') fail('Thiếu mã thiết bị — tải lại trang rồi thử lại.');
     if (($why = insTrialBlock($a, $dev)) !== null) fail($why);
+    if (function_exists('auRiskTrialBlock') && ($why = auRiskTrialBlock($a)) !== null) fail($why);   // 2.54: điểm rủi ro cao
     if (!cache()->add('trial_lock:' . $a['id'], 1, 30)) fail('Đang xử lý, thử lại sau.');
     $c = insTrialCfg(); $plan = $c['plan']; $pdo = db();
     $u = ptPxEnsure($a); $now = lnow(); $exp = gmdate('Y-m-d H:i:s', time() + $c['hours'] * 3600);
@@ -1049,6 +1050,7 @@ function insTicketAutoDraft(int $id): void {
         try {
             $d = trim(ptAiTicketDraft($id));
             if ($d !== '') db()->prepare('UPDATE pt_tickets SET ai_draft = ?, ai_draft_at = ? WHERE id = ?')->execute([mb_substr($d, 0, 8000), lnow(), $id]);
+            if ($d !== '' && function_exists('auTicketAutoSend')) auTicketAutoSend($id, $d);   // 2.54: đủ chắc chắn → gửi luôn
         } catch (\Throwable $e) { error_log('[vpn] ai draft ' . $e->getMessage()); }
     };
     function_exists('deferAfter') ? deferAfter($run) : $run();

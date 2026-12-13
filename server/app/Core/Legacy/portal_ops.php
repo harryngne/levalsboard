@@ -158,6 +158,7 @@ function opsTick(): array {
         if (function_exists('insWeeklyTick')) $done = array_merge($done, insWeeklyTick());   // 2.48: báo cáo tuần qua Telegram
         if (function_exists('insMaintTick')) $done = array_merge($done, insMaintTick());   // 2.49: lịch bảo trì
         if (function_exists('insFamilyTick')) $done = array_merge($done, insFamilyTick());   // 2.52: gói gia đình
+        if (function_exists('auTick')) $done = array_merge($done, auTick());   // 2.54: Autopilot, tự thuê VPS, giữ chân khách
         if ((int)gmdate('i') === 7) {   // dọn mỗi giờ
             $pdo->prepare('DELETE FROM px_node_metrics WHERE at < ?')->execute([gmdate('Y-m-d H:i', time() - 3 * 86400)]);
             $pdo->prepare('DELETE FROM px_node_events WHERE created_at < ?')->execute([gmdate('Y-m-d H:i:s', time() - 90 * 86400)]);
@@ -308,6 +309,8 @@ const OPS_AI_ACTIONS = [
     'user_suspend' => ['customers', 'Tạm ngưng khách'],
     'user_resume' => ['customers', 'Mở lại khách'],
     'notify_admin' => ['settings', 'Gửi cảnh báo Telegram cho quản trị'],
+    'node_evade_port' => ['nodes', 'Đổi node sang cổng dự phòng (né chặn)'],   // 2.54 (levals-node ≥ 0.63)
+    'cloud_scale_up' => ['nodes', 'Thuê thêm VPS và tự cài node'],   // 2.54
 ];
 /** Ảnh chụp dữ liệu cho AI (đã lược bớt thông tin nhạy cảm: không token, không mật khẩu, IP khách che bớt) */
 function opsAiContext(array $parts, string $question = ''): array {
@@ -396,6 +399,7 @@ function opsAiNormAction(array $a): ?array {
         $r += ['account_id' => (int)$u['id'], 'user' => $u['email']];
         if ($t === 'user_suspend') { $r['amount'] = max(1, min(720, (int)($a['amount'] ?? 1))); $r['unit'] = in_array($a['unit'] ?? '', ['minute', 'hour', 'day'], true) ? $a['unit'] : 'hour'; }
     } elseif ($t === 'notify_admin') $r['text'] = mb_substr((string)($a['text'] ?? $r['reason']), 0, 500);
+    if ($t === 'node_evade_port') { $p = (int)($a['port'] ?? 0); if ($p < 1 || $p > 65535) return null; $r['port'] = $p; }
     return $r;
 }
 /** Admin xác nhận chạy một hành động AI đã đề xuất */
@@ -429,6 +433,8 @@ function opsAiRun(array $a, string $by): string {
             opsEvent((int)$a['node_id'], 'ai', 'info', OPS_AI_ACTIONS[$a['type']][1] . " · $by" . ($a['reason'] ? " — {$a['reason']}" : '')); adminLog('px_node', "$cmd node #{$a['node_id']} (AI)");
             $msg = "Đã gửi lệnh $cmd tới {$a['node']}"; break;
         case 'node_restart': $r = guardRestart((int)$a['node_id'], 'agent', $by); $msg = $r['message'] ?? "Đã gửi lệnh khởi động lại {$a['node']}"; break;
+        case 'node_evade_port': $old = auEvadeApply((int)$a['node_id'], (int)$a['port'], $by); $msg = "Đã đổi {$a['node']} cổng $old → {$a['port']}"; break;   // 2.54
+        case 'cloud_scale_up': $r = auCloudCreate($a['reason'] ?: 'AI đề xuất', $by); $msg = "Đã thuê VPS #{$r['id']}"; break;   // 2.54
         default: fail('Hành động không hợp lệ.');
     }
     return $msg;
@@ -561,6 +567,7 @@ function opsRuleOut(array $r): array {
 /* ======================= Định tuyến admin_ops_* ======================= */
 function opsAdminRoute(string $action): never {
     requireAdmin(); $me = ptMe(); $pdo = db();
+    if (function_exists('auOpsRoute')) auOpsRoute($action, $me);   // 2.54
     switch ($action) {
     case 'admin_ops_overview':
         session_write_close_compat();
@@ -575,6 +582,7 @@ function opsAdminRoute(string $action): never {
         out($h + ['maint_sched' => array_values(array_filter(insMaintAll(), fn($m) => (int)$m['node_id'] === $nid)), 'bandwidth' => $mm['bandwidth'] ?? null,
             'threat' => !empty($r['threat_block']) ? ($mm['threat'] ?? ['domains' => 0, 'blocked' => 0]) : null, 'quiet_hour' => $mm['quiet_hour'] ?? null, 'revs_on' => insRevOn(),   // 2.50
             'cert' => $mm['cert'] ?? null, 'watchdog' => $mm['watchdog'] ?? null, 'device_swaps' => $mm['device_swaps'] ?? null,   // 2.52
+            'abuse_guard' => $mm['abuse_guard'] ?? null, 'nettune' => $mm['nettune'] ?? null, 'evade' => $mm['evade'] ?? null,   // 2.54
             'unlock_failover' => $mm['unlock_failover'] ?? null, 'peak' => $mm['peak'] ?? null, 'config_guard' => $mm['config_guard'] ?? null, 'ip_rep' => $mm['ip_rep'] ?? null,   // 2.51
             'fair_share_mbps' => (int)($r['fair_share_mbps'] ?? 0), 'access_trail' => !empty($r['access_trail']), 'diag_kinds' => INS_DIAG_KINDS]);
     case 'admin_ops_node_revs':   // 2.50: lịch sử cấu hình node
