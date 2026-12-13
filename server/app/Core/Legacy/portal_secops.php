@@ -37,7 +37,7 @@ function secPermFor(string $a): ?array {
     if ($a === 'admin_px_stats') return $p('nodes', 'reports');
     if (str_starts_with($a, 'admin_px_')) return $p('nodes');
     if ($a === 'admin_pt_stats') return $p('reports');
-    if (preg_match('/^admin_pt_(orders?|order_list|topups?|gift|withdraw|comms|shop|payos_hook|fx_refresh|plan_reset)/', $a)) return $p('billing');
+    if (preg_match('/^admin_pt_(orders?|order_list|topups?|gift|withdraw|comms|shop|payos_hook|fx_refresh|plan_reset|invoice)/', $a)) return $p('billing');
     if (preg_match('/^admin_pt_(accounts?|assign|del|reset_log)/', $a)) return $p('customers');
     if (preg_match('/^admin_pt_(tickets?|ticket_reply|ai_reply)/', $a)) return $p('tickets');
     if (preg_match('/^admin_pt_(broadcast|asset_upload|bg_upload|ai_doc)/', $a) || str_starts_with($a, 'admin_theme')) return $p('content');
@@ -189,6 +189,8 @@ function secReport(string $kind): array {
     switch ($kind) {
         case 'monthly': return insMonthly((string)($_GET['month'] ?? ''));   // 2.47: báo cáo tháng
         case 'churn': return insChurn((int)($_GET['days'] ?? 7)) + ['winback' => insWinbackList(), 'remind' => ['title' => 'Gói dịch vụ của bạn sắp hết hạn', 'body' => 'Gia hạn ngay để không bị gián đoạn kết nối. Cần hỗ trợ chọn gói phù hợp, hãy trả lời tin này hoặc gửi ticket.']];   // 2.48
+        case 'forecast': return insRevenue();   // 2.51: doanh thu & dự báo
+        case 'apps': return insAppReport((int)($_GET['days'] ?? 7), (int)($_GET['node'] ?? 0));   // 2.52: lưu lượng theo ứng dụng
         case 'weekly': $w = insWeekly(); return ['cfg' => insWeeklyCfg(), 'preview' => insWeeklyText($w), 'data' => $w];   // 2.48
         case 'revenue': {   // theo tháng của 1 năm + tổng theo năm
             $year = max(2000, min(2100, (int)($_GET['year'] ?? gmdate('Y'))));

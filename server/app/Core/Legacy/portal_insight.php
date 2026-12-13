@@ -593,3 +593,688 @@ function insPushAdmin(string $text, bool $html = false, bool $staff = false): vo
     $title = mb_substr(trim($lines[0]), 0, 120); $body = trim($lines[1] ?? '');
     deferAfter(function () use ($title, $body, $staff) { try { insPushSend($title, $body ?: $title, $staff); } catch (\Throwable $e) { error_log('[vpn] webpush ' . $e->getMessage()); } });
 }
+
+/* ======================= 2.50 · 13. Mở khoá dịch vụ: báo khi mất / có lại ======================= */
+function insUnlockDiff(array $node, array $old, array $new): void {
+    if (!$old) return;
+    $ok = fn($s) => in_array((string)($s['status'] ?? ''), ['ok', 'originals'], true);
+    $lost = []; $back = [];
+    foreach (PX_UNLOCK_LABELS as $k => $label) {
+        if (!isset($old[$k], $new[$k])) continue;
+        $was = $ok($old[$k]); $is = $ok($new[$k]);
+        if ($was && !$is) $lost[] = $label; elseif (!$was && $is) $back[] = $label . ($new[$k]['region'] ? " ({$new[$k]['region']})" : '');
+    }
+    if (!function_exists('opsEvent')) return;
+    if ($lost) {
+        opsEvent((int)$node['id'], 'unlock', 'warn', 'Mất mở khoá: ' . implode(', ', $lost));
+        if (setting('px_pulse_alert', '1') === '1' && function_exists('ptAdminTg') && cache()->add('unl_alert:' . $node['id'] . ':' . md5(implode(',', $lost)), 1, 6 * 3600))
+            ptAdminTg("📺 Node {$node['name']} mất mở khoá: " . implode(', ', $lost) . "\nKhách dùng các dịch vụ này qua node sẽ bị chặn — đổi đường ra hoặc IP.");
+    }
+    if ($back) opsEvent((int)$node['id'], 'unlock', 'info', 'Mở khoá lại: ' . implode(', ', $back));
+}
+
+/* ======================= 2.50 · 14. ShareGuard: một khách dùng từ nhiều quốc gia ======================= */
+function insShareGeo(array $node, int $uid, string $who, array $ips): void {
+    if (!function_exists('pxGeo')) return;
+    $run = function () use ($node, $uid, $who, $ips) {
+        $cc = [];
+        foreach (array_slice($ips, 0, 6) as $ip) { $c = pxGeo($ip); if ($c !== '') $cc[$c] = 1; }
+        if (count($cc) < 2) return;
+        $list = implode(', ', array_keys($cc));
+        cache()->put('share_geo:' . $uid, ['countries' => array_keys($cc), 'at' => time(), 'node' => $node['name']], 86400);
+        if (function_exists('opsEvent')) opsEvent((int)$node['id'], 'abuse', 'warn', "Chia sẻ tài khoản · {$who}: đang dùng cùng lúc từ " . count($cc) . " quốc gia ($list)");
+        if (function_exists('ptAdminTg') && cache()->add('share_geo_tg:' . $uid, 1, 6 * 3600))
+            ptAdminTg("🌍 {$who} đang dùng cùng lúc từ " . count($cc) . " quốc gia ($list) — node {$node['name']}. Nghi chia sẻ / bán lại tài khoản.");
+    };
+    function_exists('deferAfter') ? deferAfter($run) : $run();
+}
+
+/* ======================= 2.50 · 15. Lịch sử cấu hình node (xem khác biệt, khôi phục) ======================= */
+const INS_REV_SKIP = ['id', 'metrics', 'last_check_at', 'last_push_at', 'online', 'u', 'd', 'node_ver', 'node_token', 'created_at', 'updated_at', 'maintenance', 'maint_note', 'maint_until', 'machine_id'];
+const INS_REV_KEEP = 30;
+function insNodeRow(int $id): ?array {
+    $s = db()->prepare('SELECT * FROM px_nodes WHERE id = ?'); $s->execute([$id]); $r = $s->fetch(PDO::FETCH_ASSOC);
+    if (!$r) return null;
+    foreach (INS_REV_SKIP as $k) unset($r[$k]);
+    ksort($r);
+    return $r;
+}
+function insRevOn(): bool { return insCol('px_node_revisions', 'node_id'); }
+/** Sau khi lưu node: ghi bản cấu hình mới (lần đầu ghi cả bản trước khi sửa); bỏ qua nếu không đổi gì */
+function insNodeRevRecord(int $id, ?array $before, string $actor, string $note = ''): void {
+    if (!$id || !insRevOn()) return;
+    $after = insNodeRow($id); if (!$after) return;
+    $pdo = db();
+    $last = $pdo->prepare('SELECT data FROM px_node_revisions WHERE node_id = ? ORDER BY id DESC LIMIT 1'); $last->execute([$id]); $lastData = $last->fetchColumn();
+    $ins = $pdo->prepare('INSERT INTO px_node_revisions (node_id, data, actor, note, created_at) VALUES (?,?,?,?,?)');
+    $enc = fn($r) => json_encode($r, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if ($lastData === false && $before && $enc($before) !== $enc($after)) $ins->execute([$id, $enc($before), 'trước khi có lịch sử', '', gmdate('Y-m-d H:i:s', time() - 1)]);
+    if ($lastData !== false && $lastData === $enc($after)) return;
+    $ins->execute([$id, $enc($after), mb_substr($actor, 0, 120), mb_substr($note, 0, 120), lnow()]);
+    $ids = $pdo->prepare('SELECT id FROM px_node_revisions WHERE node_id = ? ORDER BY id DESC LIMIT 1000 OFFSET ' . INS_REV_KEEP); $ids->execute([$id]);
+    $old = array_map('intval', $ids->fetchAll(PDO::FETCH_COLUMN));
+    if ($old) $pdo->exec('DELETE FROM px_node_revisions WHERE id IN (' . implode(',', $old) . ')');
+}
+/** Trường đổi giữa 2 bản (đi sâu vào JSON: protocol_settings.tls …) */
+function insDiff(array $a, array $b, string $pre = ''): array {
+    $out = [];
+    foreach (array_unique(array_merge(array_keys($a), array_keys($b))) as $k) {
+        $x = $a[$k] ?? null; $y = $b[$k] ?? null;
+        if (is_string($x) && ($j = json_decode($x, true)) !== null && is_array($j)) $x = $j;
+        if (is_string($y) && ($j = json_decode($y, true)) !== null && is_array($j)) $y = $j;
+        $path = $pre === '' ? (string)$k : "$pre.$k";
+        if (is_array($x) && is_array($y) && !array_is_list($x) && !array_is_list($y)) { $out = array_merge($out, insDiff($x, $y, $path)); continue; }
+        if (json_encode($x) !== json_encode($y)) $out[] = ['field' => $path, 'from' => $x, 'to' => $y];
+        if (count($out) >= 60) break;
+    }
+    return $out;
+}
+function insNodeRevs(int $nodeId): array {
+    if (!insRevOn()) return ['on' => false, 'items' => []];
+    $s = db()->prepare('SELECT id, data, actor, note, created_at FROM px_node_revisions WHERE node_id = ? ORDER BY id DESC LIMIT ' . INS_REV_KEEP); $s->execute([$nodeId]);
+    $rows = $s->fetchAll(); $cur = insNodeRow($nodeId) ?? [];
+    $items = [];
+    foreach ($rows as $i => $r) {
+        $d = json_decode((string)$r['data'], true) ?: []; $prev = isset($rows[$i + 1]) ? (json_decode((string)$rows[$i + 1]['data'], true) ?: []) : null;
+        $items[] = ['id' => (int)$r['id'], 'at' => iso($r['created_at']), 'actor' => $r['actor'], 'note' => $r['note'],
+            'changes' => $prev === null ? [] : insDiff($prev, $d), 'first' => $prev === null, 'is_current' => json_encode($d) === json_encode($cur)];
+    }
+    return ['on' => true, 'items' => $items];
+}
+/** So bản cũ với cấu hình hiện tại (xem trước khi khôi phục) */
+function insNodeRevPreview(int $revId): array {
+    $s = db()->prepare('SELECT node_id, data FROM px_node_revisions WHERE id = ?'); $s->execute([$revId]); $r = $s->fetch();
+    if (!$r) fail('Không còn bản này.', 404);
+    return ['node_id' => (int)$r['node_id'], 'changes' => insDiff(insNodeRow((int)$r['node_id']) ?? [], json_decode((string)$r['data'], true) ?: [])];
+}
+function insNodeRevRestore(int $revId, string $actor): array {
+    $s = db()->prepare('SELECT node_id, data, created_at FROM px_node_revisions WHERE id = ?'); $s->execute([$revId]); $r = $s->fetch();
+    if (!$r) fail('Không còn bản này.', 404);
+    $nid = (int)$r['node_id']; $cur = insNodeRow($nid); if (!$cur) fail('Node đã bị xoá.', 404);
+    $data = json_decode((string)$r['data'], true) ?: [];
+    $cols = array_values(array_filter(array_keys($data), fn($k) => array_key_exists($k, $cur) && preg_match('/^[a-z_][a-z0-9_]*$/', $k) && !in_array($k, INS_REV_SKIP, true)));
+    if (!$cols) fail('Bản này không có gì để khôi phục.');
+    if (!empty($data['parent_id']) && !insNodeRow((int)$data['parent_id'])) fail('Node cha của bản này đã bị xoá — không khôi phục được.');
+    $sql = 'UPDATE px_nodes SET ' . implode(', ', array_map(fn($c) => "$c = ?", $cols)) . ', updated_at = ? WHERE id = ?';
+    db()->prepare($sql)->execute([...array_map(fn($c) => $data[$c], $cols), lnow(), $nid]);
+    if (empty($data['parent_id']) && isset($data['type'], $data['server_port'])) db()->prepare('UPDATE px_nodes SET type = ?, server_port = ? WHERE parent_id = ?')->execute([$data['type'], $data['server_port'], $nid]);
+    try { \App\Services\NodeSyncService::notifyConfigUpdated($nid); } catch (\Throwable $e) {}
+    $GLOBALS['ADMIN_ACTOR'] ??= $actor;
+    adminLog('px_node', "khôi phục cấu hình node #$nid về bản lúc " . iso($r['created_at']));
+    if (function_exists('opsEvent')) opsEvent($nid, 'sync', 'info', 'Khôi phục cấu hình về bản lúc ' . gmdate('H:i d/m', strtotime($r['created_at'] . ' UTC')) . " UTC · $actor");
+    insNodeRevRecord($nid, $cur, $actor, 'khôi phục bản #' . $revId);
+    return ['ok' => true, 'node_id' => $nid, 'changed' => count(insDiff($cur, $data))];
+}
+
+/* ======================= 2.50 · 16. Trang trạng thái: bảo trì, sự cố 7 ngày, mở khoá ======================= */
+function insStatusExtra(array $all): array {
+    $byId = array_column($all, null, 'id'); $vis = [];
+    foreach ($all as $n) { if (!$n['show']) continue; $root = $n['parent_id'] ? (int)$n['parent_id'] : (int)$n['id']; $vis[$root][] = $n['name']; }
+    $label = fn($rid) => implode(' · ', array_slice($vis[$rid] ?? [], 0, 3));
+    $maint = [];
+    foreach (insMaintAll() as $m) {
+        if (!isset($vis[(int)$m['node_id']]) || (int)$m['until'] < time()) continue;
+        $maint[] = ['nodes' => $label((int)$m['node_id']), 'start' => gmdate('c', (int)$m['start']), 'until' => gmdate('c', (int)$m['until']), 'note' => (string)$m['note'], 'now' => (int)$m['start'] <= time()];
+    }
+    $mset = function_exists('opsMaintSet') ? opsMaintSet() : [];
+    foreach ($mset as $rid => $_) {
+        if (!isset($vis[$rid]) || array_filter($maint, fn($m) => $m['now'] && $m['nodes'] === $label($rid))) continue;
+        $r = $byId[$rid] ?? []; $maint[] = ['nodes' => $label($rid), 'start' => null, 'until' => !empty($r['maint_until']) ? iso($r['maint_until']) : null, 'note' => (string)($r['maint_note'] ?? ''), 'now' => true];
+    }
+    usort($maint, fn($a, $b) => [!$a['now'], $a['start']] <=> [!$b['now'], $b['start']]);
+    // Sự cố 7 ngày: cặp "mất kết nối" → "hoạt động lại"
+    $inc = [];
+    if ($vis) {
+        $s = db()->prepare("SELECT node_id, kind, created_at FROM px_node_events WHERE kind IN ('offline', 'online') AND created_at >= ? AND node_id IN (" . implode(',', array_map('intval', array_keys($vis))) . ') ORDER BY id ASC LIMIT 2000');
+        $s->execute([gmdate('Y-m-d H:i:s', time() - 7 * 86400)]);
+        $open = [];
+        foreach ($s->fetchAll() as $e) {
+            $nid = (int)$e['node_id']; $t = strtotime($e['created_at'] . ' UTC');
+            if ($e['kind'] === 'offline') $open[$nid] ??= $t;
+            elseif (isset($open[$nid])) { $inc[] = ['nodes' => $label($nid), 'start' => gmdate('c', $open[$nid]), 'end' => gmdate('c', $t), 'minutes' => max(1, (int)round(($t - $open[$nid]) / 60))]; unset($open[$nid]); }
+        }
+        foreach ($open as $nid => $t) $inc[] = ['nodes' => $label($nid), 'start' => gmdate('c', $t), 'end' => null, 'minutes' => max(1, (int)round((time() - $t) / 60))];
+        usort($inc, fn($a, $b) => strcmp($b['start'], $a['start']));
+    }
+    return ['maint' => array_slice($maint, 0, 20), 'incidents' => array_slice($inc, 0, 30)];
+}
+/** Dịch vụ mở khoá được của node (để khách chọn node xem Netflix / ChatGPT…) */
+function insStatusUnlock(array $root): array {
+    $sv = is_array($root['metrics'] ?? null) ? ($root['metrics']['unlock']['services'] ?? []) : [];
+    $o = [];
+    foreach (PX_UNLOCK_LABELS as $k => $l) if (in_array((string)($sv[$k]['status'] ?? ''), ['ok', 'originals'], true)) $o[] = $l;
+    return $o;
+}
+
+/* ======================= 2.50 · 17. Khách tự kiểm tra kết nối ======================= */
+function insSelfCheck(array $a): array {
+    $checks = []; $add = function (string $k, string $lv, string $t, string $hint = '') use (&$checks) { $checks[] = ['key' => $k, 'level' => $lv, 'title' => $t, 'hint' => $hint]; };
+    $s = db()->prepare('SELECT * FROM px_users WHERE id = ?'); $s->execute([(int)($a['px_user_id'] ?? 0)]); $u = $s->fetch();
+    if (($a['status'] ?? 'active') !== 'active' || !empty($a['susp_since'])) $add('account', 'error', 'Tài khoản đang bị tạm ngưng', 'Xem lý do trong Thông báo hoặc liên hệ hỗ trợ.');
+    if (!$u || empty($a['plan_id'])) { $add('plan', 'error', 'Bạn chưa có gói dịch vụ', 'Mua gói (hoặc nhận dùng thử) để bắt đầu dùng.'); return ['checks' => $checks, 'nodes' => [], 'ip' => clientIp()]; }
+    if (!(int)$u['enabled']) $add('enabled', 'error', 'Gói đang bị tắt', 'Liên hệ hỗ trợ để được mở lại.');
+    if ($u['expired_at'] && strtotime($u['expired_at'] . ' UTC') < time()) $add('expired', 'error', 'Gói đã hết hạn', 'Gia hạn gói để dùng tiếp.');
+    elseif ($u['expired_at'] && strtotime($u['expired_at'] . ' UTC') < time() + 3 * 86400) $add('expiring', 'warn', 'Gói sắp hết hạn', 'Gia hạn sớm để không bị gián đoạn.');
+    $used = (int)$u['u'] + (int)$u['d']; $tot = (int)$u['transfer_enable'];
+    if ($tot > 0 && $used >= $tot) $add('traffic', 'error', 'Đã dùng hết lưu lượng', 'Mua thêm lưu lượng hoặc chờ kỳ đặt lại.');
+    elseif ($tot > 0 && $used >= $tot * 0.9) $add('traffic', 'warn', 'Sắp hết lưu lượng (' . round($used / $tot * 100) . '%)', 'Có thể mua thêm lưu lượng.');
+    $dl = (int)$u['device_limit'];
+    if ($dl > 0) {
+        $ips = [];
+        $al = db()->prepare('SELECT ips FROM px_alive WHERE user_id = ? AND at > ?'); $al->execute([(int)$u['id'], gmdate('Y-m-d H:i:s', time() - 600)]);
+        foreach ($al->fetchAll(PDO::FETCH_COLUMN) as $j) foreach ((array)json_decode((string)$j, true) as $ip) $ips[(string)$ip] = 1;
+        if (count($ips) >= $dl) $add('devices', 'warn', "Đang dùng đủ $dl thiết bị cho phép", 'Thiết bị mới sẽ không kết nối được — tắt VPN trên máy không dùng.');
+    }
+    $nodes = []; $iv = pxIntervals(); $win = max(300, 3 * $iv['pull_interval']);
+    $byId = array_column(pxNodes(), null, 'id'); $mset = function_exists('opsMaintSet') ? opsMaintSet() : [];
+    foreach (pxUserServers($u) as $n) {
+        $rid = (int)($n['parent_id'] ?: $n['id']); $root = $byId[$rid] ?? $n;
+        $online = !empty($root['last_check_at']) && strtotime($root['last_check_at'] . ' UTC') > time() - $win;
+        $host = (string)$n['host']; $port = (int)$n['port'];
+        $nodes[] = ['name' => $n['name'], 'country' => strtoupper((string)($n['country'] ?? '')), 'state' => isset($mset[$rid]) ? 'maintenance' : ($online ? 'online' : 'offline'),
+            'probe' => preg_match('/^[A-Za-z0-9.\-:\[\]]+$/', $host) && $port > 0 ? 'https://' . (str_contains($host, ':') && !str_starts_with($host, '[') ? "[$host]" : $host) . ":$port/generate_204" : null];
+        if (count($nodes) >= 30) break;
+    }
+    if (!$nodes) $add('nodes', 'error', 'Gói của bạn chưa có máy chủ nào', 'Liên hệ hỗ trợ.');
+    elseif (!array_filter($nodes, fn($x) => $x['state'] === 'online')) $add('nodes', 'error', 'Mọi máy chủ của bạn đang gián đoạn', 'Lỗi phía nhà cung cấp — xem trang Trạng thái, thường tự khắc phục sớm.');
+    elseif ($down = array_filter($nodes, fn($x) => $x['state'] !== 'online')) $add('nodes', 'warn', count($down) . ' máy chủ đang gián đoạn / bảo trì', 'Chọn máy chủ khác trong ứng dụng.');
+    if (!$checks) $add('ok', 'ok', 'Tài khoản và máy chủ đều bình thường', 'Nếu vẫn không vào được: cập nhật link đăng ký trong ứng dụng, rồi thử máy chủ khác.');
+    return ['checks' => $checks, 'nodes' => $nodes, 'ip' => clientIp()];
+}
+
+/* ======================= 2.50 · 18. Dùng thử tự động (chống lạm dụng theo email / mạng / thiết bị) ======================= */
+function insTrialCfg(): array {
+    $plan = function_exists('ptPlan') ? ptPlan((int)ptCfg('pt_trial_plan')) : null;
+    return ['on' => ptCfg('pt_trial_on') === '1' && $plan, 'plan' => $plan, 'hours' => max(1, min(720, (int)ptCfg('pt_trial_hours'))), 'gb' => max(0.1, min(1000, (float)ptCfg('pt_trial_gb'))), 'ip_max' => max(1, min(20, (int)ptCfg('pt_trial_ip_max')))];
+}
+function insTrialEmail(string $e): string {
+    $e = strtolower(trim($e)); if (!str_contains($e, '@')) return $e;
+    [$l, $d] = explode('@', $e, 2); $l = explode('+', $l, 2)[0];
+    if (in_array($d, ['gmail.com', 'googlemail.com'], true)) { $l = str_replace('.', '', $l); $d = 'gmail.com'; }
+    return "$l@$d";
+}
+function insTrialNet(string $ip): string {
+    $b = @inet_pton($ip); if ($b === false) return $ip;
+    return strlen($b) === 4 ? bin2hex(substr($b, 0, 3)) : bin2hex(substr($b, 0, 6));
+}
+/** null = được nhận; còn lại = lý do không được */
+function insTrialBlock(array $a, string $device = ''): ?string {
+    $c = insTrialCfg(); if (!$c['on'] || !insCol('pt_trials', 'account_id')) return 'Hiện không có chương trình dùng thử.';
+    if (!empty($a['plan_id'])) return 'Tài khoản đã có gói.';
+    $pdo = db();
+    $q = $pdo->prepare('SELECT COUNT(*) FROM pt_orders WHERE account_id = ?'); $q->execute([$a['id']]); if ((int)$q->fetchColumn()) return 'Dùng thử chỉ dành cho khách mới.';
+    $q = $pdo->prepare('SELECT COUNT(*) FROM pt_trials WHERE account_id = ? OR email_norm = ?'); $q->execute([$a['id'], insTrialEmail((string)$a['email'])]); if ((int)$q->fetchColumn()) return 'Bạn đã dùng thử rồi.';
+    $q = $pdo->prepare('SELECT COUNT(*) FROM pt_trials WHERE ip_net = ? AND created_at >= ?'); $q->execute([insTrialNet(clientIp()), gmdate('Y-m-d H:i:s', time() - 30 * 86400)]);
+    if ((int)$q->fetchColumn() >= $c['ip_max']) return 'Mạng của bạn đã nhận dùng thử gần đây.';
+    if ($device !== '') { $q = $pdo->prepare('SELECT COUNT(*) FROM pt_trials WHERE device = ?'); $q->execute([$device]); if ((int)$q->fetchColumn()) return 'Thiết bị này đã nhận dùng thử.'; }
+    return null;
+}
+function insTrialDevice(string $raw): string {
+    return preg_match('/^[A-Za-z0-9-]{16,64}$/', $raw) ? hash('sha256', $raw . '|' . substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 200)) : '';
+}
+function insTrialInfo(array $a): array {
+    $c = insTrialCfg(); if (!$c['on']) return ['on' => false];
+    $why = insTrialBlock($a);
+    return ['on' => true, 'eligible' => $why === null, 'reason' => $why, 'hours' => $c['hours'], 'gb' => $c['gb'], 'plan' => $c['plan']['name']];
+}
+function insTrialClaim(array $a, string $deviceRaw): array {
+    $dev = insTrialDevice($deviceRaw);
+    if ($dev === '') fail('Thiếu mã thiết bị — tải lại trang rồi thử lại.');
+    if (($why = insTrialBlock($a, $dev)) !== null) fail($why);
+    if (!cache()->add('trial_lock:' . $a['id'], 1, 30)) fail('Đang xử lý, thử lại sau.');
+    $c = insTrialCfg(); $plan = $c['plan']; $pdo = db();
+    $u = ptPxEnsure($a); $now = lnow(); $exp = gmdate('Y-m-d H:i:s', time() + $c['hours'] * 3600);
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare('INSERT INTO pt_trials (account_id, email_norm, ip, ip_net, device, plan_id, created_at) VALUES (?,?,?,?,?,?,?)')
+            ->execute([$a['id'], insTrialEmail((string)$a['email']), clientIp(), insTrialNet(clientIp()), $dev, $plan['id'], $now]);
+        if (function_exists('pxResetLog')) pxResetLog((int)$u['id'], 'purchase', 'nhận dùng thử');
+        $pdo->prepare('UPDATE px_users SET group_id = ?, transfer_enable = ?, u = 0, d = 0, expired_at = ?, speed_limit = ?, device_limit = ?, tcp_limit = ?, reset_day = 0, reset_month = 0, addon = 0, enabled = 1, updated_at = ? WHERE id = ?')
+            ->execute([$plan['group_id'], (int)round($c['gb'] * 1073741824), $exp, $plan['speed_limit'], max(1, min(2, (int)$plan['device_limit'] ?: 2)), (int)($plan['tcp_limit'] ?? 0), $now, $u['id']]);
+        $pdo->prepare('UPDATE pt_accounts SET plan_id = ?, last_period = ?, period_start = ? WHERE id = ?')->execute([$plan['id'], 'trial', $now, $a['id']]);
+        $pdo->commit();
+    } catch (\Throwable $e) { if ($pdo->inTransaction()) $pdo->rollBack(); throw $e; }
+    if (function_exists('pxUsersBump')) pxUsersBump();
+    ptNotify(ptAcc((int)$a['id']), 'order', 'Đã kích hoạt dùng thử', "Bạn được dùng thử {$plan['name']} trong {$c['hours']} giờ ({$c['gb']} GB). Mở Trang chủ để lấy link đăng ký.", false, true);
+    if (function_exists('ptAdminTg')) ptAdminTg("🎁 {$a['email']} nhận dùng thử {$plan['name']} ({$c['hours']} giờ, {$c['gb']} GB)", false, true);
+    return ['ok' => true, 'expired_at' => gmdate('c', strtotime($exp . ' UTC')), 'hours' => $c['hours'], 'gb' => $c['gb']];
+}
+/** Admin: số liệu dùng thử 30 ngày (bao nhiêu người mua sau khi thử) */
+function insTrialStats(): array {
+    if (!insCol('pt_trials', 'account_id')) return ['claimed' => 0, 'converted' => 0];
+    $since = gmdate('Y-m-d H:i:s', time() - 30 * 86400);
+    $q = db()->prepare('SELECT COUNT(*), COUNT(DISTINCT CASE WHEN EXISTS (SELECT 1 FROM pt_orders o WHERE o.account_id = t.account_id AND o.created_at >= t.created_at) THEN t.account_id END) FROM pt_trials t WHERE t.created_at >= ?');
+    $q->execute([$since]); [$c, $v] = $q->fetch(PDO::FETCH_NUM);
+    return ['claimed' => (int)$c, 'converted' => (int)$v];
+}
+
+/* ======================= 2.51 · 19. levals-node 0.61: mở khoá dự phòng, giờ cao điểm, ConfigGuard, IPRep ======================= */
+/** Gọi khi nhận trạng thái node: giữ số liệu + báo sự kiện khi đổi */
+function insNodeV061(array $n, array $metrics, array &$m): void {
+    $prev = is_array($n['metrics'] ?? null) ? $n['metrics'] : [];
+    $nid = (int)$n['id']; $name = (string)$n['name'];
+    $ev = fn($kind, $lv, $msg) => function_exists('opsEvent') ? opsEvent($nid, $kind, $lv, $msg) : null;
+    $tg = function (string $key, string $msg) { if (function_exists('ptAdminTg') && cache()->add($key, 1, 6 * 3600)) ptAdminTg($msg); };
+    // Mở khoá dự phòng
+    $fo = [];
+    foreach (array_slice((array)($metrics['unlock_failover'] ?? []), 0, 10) as $x) if (is_array($x) && preg_match('/^[a-z]{2,12}$/', (string)($x['service'] ?? '')))
+        $fo[(string)$x['service']] = ['tag' => mb_substr((string)($x['tag'] ?? ''), 0, 64), 'since' => (int)($x['since'] ?? 0)];
+    $pfo = (array)($prev['unlock_failover'] ?? []);
+    $lbl = fn($s) => PX_UNLOCK_LABELS[$s] ?? $s;
+    foreach ($fo as $s => $x) if (($pfo[$s]['tag'] ?? null) !== $x['tag']) $ev('unlock', 'info', "Mở khoá dự phòng: {$lbl($s)} chuyển sang đường ra {$x['tag']}");
+    foreach ($pfo as $s => $x) if (!isset($fo[$s])) $ev('unlock', 'info', "Mở khoá dự phòng: {$lbl($s)} quay về đường ra gốc");
+    if ($fo) $m['unlock_failover'] = $fo;
+    // Giờ cao điểm
+    if (is_array($p = $metrics['peak'] ?? null)) $m['peak'] = ['peak' => !empty($p['peak']), 'capped' => max(0, (int)($p['capped'] ?? 0)), 'cap_mbps' => (int)($p['cap_mbps'] ?? 0)];
+    // ConfigGuard
+    $cg = is_array($metrics['config_guard'] ?? null) ? ['error' => mb_substr((string)($metrics['config_guard']['error'] ?? ''), 0, 300), 'at' => (int)($metrics['config_guard']['at'] ?? 0)] : null;
+    if ($cg) {
+        $m['config_guard'] = $cg;
+        if (empty($prev['config_guard']) || ($prev['config_guard']['at'] ?? 0) !== $cg['at']) {
+            $ev('config', 'error', 'Cấu hình mới làm node lỗi — đã tự quay về bản ổn định: ' . $cg['error']);
+            $tg("cfgguard:$nid:{$cg['at']}", "⚠️ Node {$name}: cấu hình mới không chạy được, node đã tự quay về bản ổn định trước đó.\nLỗi: {$cg['error']}\nSửa lại cấu hình node (hoặc khôi phục trong Lịch sử cấu hình).");
+        }
+    } elseif (!empty($prev['config_guard'])) $ev('config', 'info', 'Cấu hình mới đã chạy được — hết dùng bản dự phòng');
+    // IPRep
+    if (is_array($r = $metrics['ip_rep'] ?? null) && filter_var($r['ip'] ?? '', FILTER_VALIDATE_IP)) {
+        $listed = array_values(array_map(fn($x) => mb_substr((string)($x['name'] ?? $x['zone'] ?? ''), 0, 40), array_filter((array)($r['listed'] ?? []), 'is_array')));
+        $m['ip_rep'] = ['ip' => $r['ip'], 'at' => (int)($r['at'] ?? 0), 'checked' => (int)($r['checked'] ?? 0), 'listed' => array_slice($listed, 0, 10)];
+        $was = (array)($prev['ip_rep']['listed'] ?? []);
+        if ($listed && array_diff($listed, $was)) {
+            $ev('iprep', 'warn', "IP {$r['ip']} nằm trong danh sách đen: " . implode(', ', $listed));
+            $tg("iprep:$nid:" . md5(implode(',', $listed)), "🚫 IP của node {$name} ({$r['ip']}) nằm trong danh sách đen: " . implode(', ', $listed) . "\nKhách có thể bị chặn web / hỏi captcha nhiều. Cân nhắc đổi IP hoặc gửi yêu cầu gỡ.");
+        } elseif (!$listed && $was) $ev('iprep', 'info', "IP {$r['ip']} đã ra khỏi danh sách đen");
+    } elseif (is_array($prev['ip_rep'] ?? null)) $m['ip_rep'] = $prev['ip_rep'];
+}
+
+/* ======================= 2.51 · 20. Giới thiệu bạn bè: cả hai được tặng ngày / GB khi bạn mua gói đầu ======================= */
+function insRefCfg(): array {
+    return ['on' => ptCfg('pt_ref_on') === '1' && insCol('pt_ref_rewards', 'account_id'), 'days' => max(0, min(90, (int)ptCfg('pt_ref_days'))), 'gb' => max(0, min(1000, (float)ptCfg('pt_ref_gb')))];
+}
+/** Cộng ngày / GB vào gói đang dùng. false = chưa có gói (để dành tới lần mua sau) */
+function insGrant(array $a, int $days, float $gb): bool {
+    $s = db()->prepare('SELECT * FROM px_users WHERE id = ?'); $s->execute([(int)($a['px_user_id'] ?? 0)]); $u = $s->fetch();
+    if (!$u || empty($a['plan_id'])) return false;
+    $exp = $u['expired_at'] ? strtotime($u['expired_at'] . ' UTC') : null;
+    if ($exp !== null && $exp < time()) return false;
+    $add = (int)round($gb * 1073741824);
+    $newExp = $exp !== null && $days > 0 ? gmdate('Y-m-d H:i:s', $exp + $days * 86400) : $u['expired_at'];
+    db()->prepare('UPDATE px_users SET expired_at = ?, transfer_enable = transfer_enable + ?, addon = COALESCE(addon, 0) + ?, updated_at = ? WHERE id = ?')->execute([$newExp, $add, $add, lnow(), $u['id']]);
+    if (function_exists('pxUsersBump')) pxUsersBump();
+    return true;
+}
+function insRefLabel(int $days, float $gb): string {
+    return implode(' + ', array_filter([$days ? "$days ngày" : '', $gb > 0 ? rtrim(rtrim(number_format($gb, 2, '.', ''), '0'), '.') . ' GB' : '']));
+}
+/** Áp các phần thưởng đang chờ của tài khoản (khi đã có gói) */
+function insRefApplyPending(int $accId): int {
+    if (!insCol('pt_ref_rewards', 'account_id')) return 0;
+    $a = ptAcc($accId); if (!$a) return 0;
+    $s = db()->prepare('SELECT * FROM pt_ref_rewards WHERE account_id = ? AND applied = 0 ORDER BY id'); $s->execute([$accId]); $n = 0;
+    foreach ($s->fetchAll() as $r) {
+        if (!insGrant($a, (int)$r['days'], (float)$r['gb'])) break;
+        db()->prepare('UPDATE pt_ref_rewards SET applied = 1, applied_at = ? WHERE id = ?')->execute([lnow(), $r['id']]); $n++;
+        ptNotify($a, 'invite', 'Đã cộng thưởng giới thiệu: ' . insRefLabel((int)$r['days'], (float)$r['gb']), $r['role'] === 'inviter' ? 'Cảm ơn bạn đã giới thiệu bạn bè!' : 'Quà chào mừng vì bạn đến qua lời giới thiệu.', false, true);
+    }
+    return $n;
+}
+/** Sau khi đơn thanh toán xong: đơn trả tiền ĐẦU TIÊN của khách được giới thiệu → thưởng cả hai. Luôn áp phần thưởng chờ của người mua. */
+function insRefAfterBuy(int $accId, int $orderId, int $paid): void {
+    try {
+        $c = insRefCfg();
+        if ($c['on'] && ($c['days'] || $c['gb']) && $paid > 0) {
+            $a = ptAcc($accId);
+            if ($a && !empty($a['invited_by']) && (int)$a['invited_by'] !== $accId) {
+                $q = db()->prepare('SELECT COUNT(*) FROM pt_orders WHERE account_id = ? AND paid > 0'); $q->execute([$accId]);
+                $dup = db()->prepare("SELECT COUNT(*) FROM pt_ref_rewards WHERE from_id = ? AND role = 'invitee'"); $dup->execute([$accId]);
+                if ((int)$q->fetchColumn() === 1 && !(int)$dup->fetchColumn()) {
+                    $ins = db()->prepare('INSERT INTO pt_ref_rewards (account_id, from_id, role, order_id, days, gb, applied, created_at) VALUES (?,?,?,?,?,?,0,?)');
+                    $ins->execute([(int)$a['invited_by'], $accId, 'inviter', $orderId, $c['days'], $c['gb'], lnow()]);
+                    $ins->execute([$accId, $accId, 'invitee', $orderId, $c['days'], $c['gb'], lnow()]);
+                    insRefApplyPending((int)$a['invited_by']);
+                }
+            }
+        }
+        insRefApplyPending($accId);
+    } catch (\Throwable $e) { error_log('[vpn] ref ' . $e->getMessage()); }
+}
+function insRefMask(string $e): string { [$l, $d] = array_pad(explode('@', $e, 2), 2, ''); return mb_substr($l, 0, 2) . '•••@' . $d; }
+/** Cho trang Mời bạn bè: phần thưởng của tôi + bảng xếp hạng tháng */
+function insRefInfo(array $a): array {
+    $c = insRefCfg(); if (!$c['on']) return ['on' => false];
+    $s = db()->prepare("SELECT COUNT(*), COALESCE(SUM(days),0), COALESCE(SUM(gb),0), COALESCE(SUM(CASE WHEN applied = 0 THEN 1 ELSE 0 END),0) FROM pt_ref_rewards WHERE account_id = ? AND role = 'inviter'"); $s->execute([$a['id']]);
+    [$n, $d, $g, $pend] = $s->fetch(PDO::FETCH_NUM);
+    $month = gmdate('Y-m-01 00:00:00');
+    $top = db()->prepare("SELECT r.account_id, a.email, COUNT(*) n FROM pt_ref_rewards r JOIN pt_accounts a ON a.id = r.account_id WHERE r.role = 'inviter' AND r.created_at >= ? GROUP BY r.account_id, a.email ORDER BY n DESC, MIN(r.id) LIMIT 10");
+    $top->execute([$month]);
+    $board = array_map(fn($r, $i) => ['rank' => $i + 1, 'name' => insRefMask((string)$r['email']), 'count' => (int)$r['n'], 'me' => (int)$r['account_id'] === (int)$a['id']], $rows = $top->fetchAll(), array_keys($rows));
+    return ['on' => true, 'days' => $c['days'], 'gb' => $c['gb'], 'mine' => ['count' => (int)$n, 'days' => (int)$d, 'gb' => round((float)$g, 2), 'pending' => (int)$pend], 'board' => $board];
+}
+
+/* ======================= 2.51 · 21. Telegram bot: nhắc hết hạn / lưu lượng kèm nút gia hạn ngay ======================= */
+function insTgOn(): bool { return ptCfg('pt_tg_token') !== '' && ptCfg('pt_tg_renew') !== '0'; }
+/** Gửi nhắc kèm nút (thay cho tin nhắn thường của ptNotify) */
+function insTgRemind(array $a, string $title, string $body): void {
+    if (empty($a['tg_id'])) return;
+    $kb = [[['text' => '🔄 Gia hạn ngay', 'callback_data' => 'rn']], [['text' => '🌐 Mở trang khách', 'url' => ptUrl('plans')]]];
+    if (!insTgOn() || empty($a['plan_id']) || !in_array((string)($a['last_period'] ?? ''), array_keys(PT_PERIODS), true) || $a['last_period'] === 'onetime') $kb = [$kb[1]];
+    ptTgQueue('sendMessage', ['chat_id' => $a['tg_id'], 'text' => $title . ($body !== '' ? "\n\n" . $body : ''), 'disable_web_page_preview' => true, 'reply_markup' => ['inline_keyboard' => $kb]]);
+}
+/** Lời mời gia hạn: [nội dung, bàn phím] */
+function insTgRenewOffer(array $a): array {
+    if (empty($a['plan_id']) || !($plan = ptPlan((int)$a['plan_id']))) return ['Bạn chưa có gói để gia hạn.', [[['text' => '🛒 Xem các gói', 'url' => ptUrl('plans')]]]];
+    $period = (string)($a['last_period'] ?? '');
+    if (!isset(PT_PERIODS[$period]) || $period === 'onetime' || $period === 'trial') return ['Gói của bạn không gia hạn tự động được — chọn gói trên trang khách.', [[['text' => '🛒 Chọn gói', 'url' => ptUrl('plans')]]]];
+    try { $q = ptQuote($a, $plan, $period); } catch (\Throwable $e) { return ['Gói này hiện không gia hạn được — mở trang khách để chọn gói.', [[['text' => '🛒 Chọn gói', 'url' => ptUrl('plans')]]]]; }
+    $txt = "🔄 Gia hạn {$plan['name']} (" . $period . ")\nGiá: " . ptMoney((int)$q['pay']) . "\nSố dư: " . ptMoney((int)$a['balance']);
+    if ($q['short'] > 0) return [$txt . "\n\nSố dư chưa đủ — nạp thêm " . ptMoney((int)$q['short']) . '.', [[['text' => '💳 Nạp tiền', 'url' => ptUrl('wallet')]]]];
+    $nonce = bin2hex(random_bytes(6));
+    cache()->put('tgrn:' . $nonce, ['acc' => (int)$a['id'], 'plan' => (int)$plan['id'], 'period' => $period, 'pay' => (int)$q['pay']], 600);
+    return [$txt . "\n\nTrừ vào số dư — bấm Xác nhận để gia hạn.", [[['text' => '✅ Xác nhận gia hạn', 'callback_data' => 'rnok:' . $nonce], ['text' => 'Huỷ', 'callback_data' => 'rnx']]]];
+}
+/** Xử lý bấm nút (callback_query) */
+function insTgCallback(array $cq): void {
+    $chat = (string)($cq['message']['chat']['id'] ?? ''); $mid = (int)($cq['message']['message_id'] ?? 0); $data = (string)($cq['data'] ?? '');
+    ptTgApi('answerCallbackQuery', ['callback_query_id' => (string)($cq['id'] ?? '')]);
+    if ($chat === '' || ($cq['message']['chat']['type'] ?? '') !== 'private') return;
+    $f = db()->prepare('SELECT * FROM pt_accounts WHERE tg_id = ?'); $f->execute([$chat]); $a = $f->fetch();
+    $edit = fn(string $t, array $kb = []) => ptTgApi('editMessageText', ['chat_id' => $chat, 'message_id' => $mid, 'text' => $t, 'disable_web_page_preview' => true] + ($kb ? ['reply_markup' => ['inline_keyboard' => $kb]] : []));
+    if (!$a) { $edit('Bạn cần liên kết tài khoản trước — gửi /bind + liên kết đăng ký'); return; }
+    if (!insTgOn()) { $edit('Gia hạn qua Telegram đang tắt — mở trang khách để gia hạn.', [[['text' => '🌐 Mở trang khách', 'url' => ptUrl('plans')]]]); return; }
+    if ($data === 'rn') { [$t, $kb] = insTgRenewOffer($a); $edit($t, $kb); return; }
+    if ($data === 'rnx') { $edit('Đã huỷ.'); return; }
+    if (preg_match('/^rnok:([a-f0-9]{12})$/', $data, $m)) {
+        $o = cache()->get('tgrn:' . $m[1]);
+        if (!is_array($o) || (int)$o['acc'] !== (int)$a['id']) { $edit('Yêu cầu đã hết hạn — gửi /renew để thử lại.'); return; }
+        cache()->forget('tgrn:' . $m[1]);
+        if ((int)$a['plan_id'] !== $o['plan'] || (string)$a['last_period'] !== $o['period']) { $edit('Gói của bạn vừa thay đổi — gửi /renew để xem giá mới.'); return; }
+        try {
+            $r = ptBuy((int)$a['id'], $o['plan'], $o['period'], 'user');
+            $st = ptState(ptAcc((int)$a['id']));
+            $edit("✅ Đã gia hạn thành công (đơn #{$r['trade_no']}).\nHết hạn mới: " . (!empty($st['expired_at']) ? gmdate('d/m/Y H:i', strtotime($st['expired_at'])) . ' UTC' : 'không giới hạn'));
+        } catch (\App\Core\ApiResponse $e) {
+            $err = json_decode((string)$e->response->getContent(), true)['error'] ?? 'lỗi';
+            $edit('❌ Không gia hạn được: ' . $err, [[['text' => '🌐 Mở trang khách', 'url' => ptUrl('plans')]]]);
+        }
+        return;
+    }
+}
+
+/* ======================= 2.51 · 22. Doanh thu & dự báo ======================= */
+function insRevenue(): array {
+    $pdo = db(); $now = time();
+    $day0 = gmdate('Y-m-d', $now - 29 * 86400);
+    $rows = $pdo->prepare('SELECT created_at, kind, paid, account_id FROM pt_orders WHERE created_at >= ? AND paid > 0'); $rows->execute([gmdate('Y-m-01 00:00:00', strtotime(gmdate('Y-m-01', $now) . ' -11 months'))]);
+    $days = []; for ($i = 29; $i >= 0; $i--) $days[gmdate('Y-m-d', $now - $i * 86400)] = ['new' => 0, 'renew' => 0, 'other' => 0];
+    $months = []; for ($i = 11; $i >= 0; $i--) $months[gmdate('Y-m', strtotime(gmdate('Y-m-01', $now) . " -$i months"))] = ['new' => 0, 'renew' => 0, 'other' => 0, 'buyers' => []];
+    $bucket = fn($k) => in_array($k, ['new', 'change', 'trial'], true) ? 'new' : (in_array($k, ['renew', 'auto'], true) ? 'renew' : 'other');
+    foreach ($rows->fetchAll() as $r) {
+        $b = $bucket((string)$r['kind']); $d = substr((string)$r['created_at'], 0, 10); $mo = substr((string)$r['created_at'], 0, 7);
+        if (isset($days[$d])) $days[$d][$b] += (int)$r['paid'];
+        if (isset($months[$mo])) { $months[$mo][$b] += (int)$r['paid']; $months[$mo]['buyers'][(int)$r['account_id']] = 1; }
+    }
+    $mOut = []; foreach ($months as $k => $v) $mOut[] = ['month' => $k, 'new' => $v['new'], 'renew' => $v['renew'], 'other' => $v['other'], 'total' => $v['new'] + $v['renew'] + $v['other'], 'buyers' => count($v['buyers'])];
+    // Tỉ lệ gia hạn: khách có gói hết hạn trong 60 ngày qua (đã qua hạn) — bao nhiêu đã gia hạn / mua lại
+    $s = $pdo->prepare("SELECT a.id, u.expired_at FROM pt_accounts a JOIN px_users u ON u.id = a.px_user_id WHERE a.plan_id IS NOT NULL AND u.expired_at IS NOT NULL AND u.expired_at BETWEEN ? AND ?");
+    $s->execute([gmdate('Y-m-d H:i:s', $now - 60 * 86400), gmdate('Y-m-d H:i:s', $now + 30 * 86400)]);
+    $expPast = 0; $expNext = 0; $nextIds = [];
+    foreach ($s->fetchAll() as $r) { if (strtotime($r['expired_at'] . ' UTC') <= $now) $expPast++; else { $expNext++; $nextIds[] = (int)$r['id']; } }
+    $ren = $pdo->prepare("SELECT COUNT(DISTINCT account_id) FROM pt_orders WHERE kind IN ('renew', 'auto') AND paid > 0 AND created_at >= ?"); $ren->execute([gmdate('Y-m-d H:i:s', $now - 60 * 86400)]); $renewed = (int)$ren->fetchColumn();
+    $rate = ($expPast + $renewed) > 0 ? min(1, $renewed / max(1, $expPast + $renewed)) : 0.6;
+    // Giá trung bình đơn gia hạn của khách sắp hết hạn (theo đơn gần nhất của họ)
+    $avgRenew = 0;
+    if ($nextIds) {
+        $q = $pdo->query('SELECT o.account_id, o.paid FROM pt_orders o WHERE o.paid > 0 AND o.account_id IN (' . implode(',', array_slice($nextIds, 0, 2000)) . ') ORDER BY o.id DESC');
+        $last = []; foreach ($q->fetchAll() as $r) $last[(int)$r['account_id']] ??= (int)$r['paid'];
+        $avgRenew = $last ? array_sum($last) / count($last) : 0;
+    }
+    $newAvg = array_sum(array_map(fn($m) => $m['new'] + $m['other'], array_slice($mOut, -4, 3))) / 3;   // 3 tháng trọn gần nhất
+    $forecast = (int)round($expNext * $rate * $avgRenew + $newAvg);
+    $cur = end($mOut); $prev = $mOut[count($mOut) - 2] ?? null;
+    $paying = (int)$pdo->query("SELECT COUNT(*) FROM pt_accounts a JOIN px_users u ON u.id = a.px_user_id WHERE a.plan_id IS NOT NULL AND (u.expired_at IS NULL OR u.expired_at > '" . gmdate('Y-m-d H:i:s', $now) . "')")->fetchColumn();
+    $total30 = array_sum(array_map(fn($d) => $d['new'] + $d['renew'] + $d['other'], $days));
+    return ['days' => array_map(fn($d, $k) => ['day' => $k] + $d, $days, array_keys($days)), 'months' => $mOut,
+        'kpi' => ['month_total' => $cur['total'], 'prev_total' => $prev['total'] ?? 0, 'last30' => $total30, 'paying' => $paying, 'arpu' => $paying ? (int)round($total30 / $paying) : 0,
+            'renew_rate' => round($rate * 100), 'expiring_30d' => $expNext, 'avg_renew' => (int)round($avgRenew), 'forecast_next' => $forecast, 'new_avg' => (int)round($newAvg)],
+        'currency' => ptCur(), 'decimals' => PT_DEC[ptCur()] ?? 0];
+}
+
+/* ======================= 2.51 · 23. AI soạn sẵn trả lời ticket (admin duyệt rồi gửi) ======================= */
+function insTicketAutoOn(): bool { return function_exists('ptAiOn') && ptAiOn() && ptCfg('pt_ai_ticket_auto') !== '0' && insCol('pt_tickets', 'ai_draft'); }
+/** Gọi sau khi khách mở / trả lời ticket: soạn nháp sau khi trả lời request */
+function insTicketAutoDraft(int $id): void {
+    if (!insTicketAutoOn()) return;
+    db()->prepare('UPDATE pt_tickets SET ai_draft = NULL, ai_draft_at = NULL WHERE id = ?')->execute([$id]);
+    $run = function () use ($id) {
+        try {
+            $d = trim(ptAiTicketDraft($id));
+            if ($d !== '') db()->prepare('UPDATE pt_tickets SET ai_draft = ?, ai_draft_at = ? WHERE id = ?')->execute([mb_substr($d, 0, 8000), lnow(), $id]);
+        } catch (\Throwable $e) { error_log('[vpn] ai draft ' . $e->getMessage()); }
+    };
+    function_exists('deferAfter') ? deferAfter($run) : $run();
+}
+/** Chẩn đoán nhanh cho AI (không gửi email / IP): trạng thái tài khoản + máy chủ */
+function insTicketDiag(array $a): string {
+    try { $sc = insSelfCheck($a); } catch (\Throwable $e) { return ''; }
+    $l = array_map(fn($c) => "- [{$c['level']}] {$c['title']}", $sc['checks']);
+    $st = array_count_values(array_column($sc['nodes'], 'state'));
+    $l[] = '- Máy chủ của khách: ' . ($st['online'] ?? 0) . ' hoạt động, ' . ($st['maintenance'] ?? 0) . ' bảo trì, ' . ($st['offline'] ?? 0) . ' gián đoạn';
+    foreach (array_slice(array_filter($sc['nodes'], fn($n) => $n['state'] !== 'online'), 0, 5) as $n) $l[] = "  · {$n['name']}: " . ($n['state'] === 'maintenance' ? 'đang bảo trì' : 'gián đoạn');
+    return "\n\nChẩn đoán tự động lúc này (dựa vào đây để chỉ ra nguyên nhân cụ thể):\n" . implode("\n", $l);
+}
+/** 2.51: nhắc hết hạn / lưu lượng — trong cổng + email như cũ, Telegram kèm nút gia hạn */
+function insRemindNotify(array $a, string $kind, string $title, string $body = ''): void {
+    ptNotify($a, $kind, $title, $body, true, false);
+    if (function_exists('ptImUser')) ptImUser($a, $title . ($body !== '' ? "\n\n" . $body : ''));
+    insTgRemind($a, $title, $body);
+}
+/** Nháp AI của ticket (chỉ cho admin / nhân viên) */
+function insTicketDraftOut(array $t): array {
+    return isset($t['ai_draft']) ? ['ai_draft' => $t['ai_draft'] ?: null, 'ai_draft_at' => !empty($t['ai_draft_at']) ? iso($t['ai_draft_at']) : null, 'ai_auto' => insTicketAutoOn()] : ['ai_auto' => insTicketAutoOn()];
+}
+
+/* ======================= 2.52 · 24. levals-node 0.62: chứng chỉ, Watchdog, nhường chỗ thiết bị, thống kê ứng dụng ======================= */
+const INS_APP_CATS = ['youtube' => 'YouTube', 'tiktok' => 'TikTok', 'netflix' => 'Netflix', 'meta' => 'Facebook / Instagram', 'telegram' => 'Telegram', 'ai' => 'AI (ChatGPT, Claude…)',
+    'google' => 'Google', 'apple' => 'Apple / iCloud', 'games' => 'Game', 'streaming' => 'Phim / nhạc khác', 'social' => 'Mạng xã hội khác', 'other' => 'Khác'];
+function insNodeV062(array $n, array $metrics, array &$m): void {
+    $prev = is_array($n['metrics'] ?? null) ? $n['metrics'] : [];
+    $nid = (int)$n['id']; $name = (string)$n['name'];
+    $ev = fn($kind, $lv, $msg) => function_exists('opsEvent') ? opsEvent($nid, $kind, $lv, $msg) : null;
+    $tg = function (string $key, string $msg, int $ttl = 86400) { if (function_exists('ptAdminTg') && cache()->add($key, 1, $ttl)) ptAdminTg($msg); };
+    // Chứng chỉ
+    if (is_array($c = $metrics['cert'] ?? null)) {
+        $cert = ['mode' => mb_substr((string)($c['mode'] ?? ''), 0, 12), 'not_after' => (int)($c['not_after'] ?? 0), 'days_left' => (int)($c['days_left'] ?? -1),
+            'ok_at' => (int)($c['ok_at'] ?? 0), 'error' => mb_substr((string)($c['error'] ?? ''), 0, 300), 'fails' => (int)($c['fails'] ?? 0)];
+        $m['cert'] = $cert;
+        if ($cert['fails'] >= 3 && ($prev['cert']['fails'] ?? 0) < 3) {
+            $ev('cert', 'error', "Gia hạn chứng chỉ TLS lỗi {$cert['fails']} lần: {$cert['error']}");
+            $tg("cert_err:$nid", "🔐 Node {$name}: gia hạn chứng chỉ TLS lỗi liên tục ({$cert['fails']} lần).\n{$cert['error']}\nChứng chỉ còn " . max(0, $cert['days_left']) . ' ngày.');
+        }
+        if ($cert['days_left'] >= 0 && $cert['days_left'] < 14 && $cert['not_after'] > 0) {
+            if (($prev['cert']['days_left'] ?? 99) >= 14) $ev('cert', 'warn', "Chứng chỉ TLS còn {$cert['days_left']} ngày");
+            $tg("cert_soon:$nid", "🔐 Chứng chỉ TLS của node {$name} còn {$cert['days_left']} ngày và chưa gia hạn được.");
+        }
+    } elseif (is_array($prev['cert'] ?? null)) $m['cert'] = $prev['cert'];
+    // Watchdog
+    if (is_array($w = $metrics['watchdog'] ?? null) && ($at = (int)($w['last_restart'] ?? 0)) > 0) {
+        $m['watchdog'] = ['at' => $at, 'reason' => mb_substr((string)($w['reason'] ?? ''), 0, 200)];
+        if (($prev['watchdog']['at'] ?? 0) !== $at) {
+            $ev('watchdog', 'warn', 'Node tự khởi động lại: ' . $m['watchdog']['reason']);
+            $tg("wd:$nid:$at", "🔁 Node {$name} vừa tự khởi động lại vì: {$m['watchdog']['reason']}", 7 * 86400);
+        }
+    }
+    if (isset($metrics['device_swaps'])) $m['device_swaps'] = max(0, (int)$metrics['device_swaps']);
+    // Thống kê ứng dụng (cộng dồn từ lúc node chạy → lấy phần chênh)
+    if (is_array($a = $metrics['apps'] ?? null) && is_array($a['cats'] ?? null)) {
+        $since = (int)($a['since'] ?? 0); $old = is_array($prev['apps_prev'] ?? null) && (int)($prev['apps_prev']['since'] ?? -1) === $since ? (array)$prev['apps_prev']['cats'] : [];
+        $cur = []; $day = gmdate('Y-m-d');
+        foreach ($a['cats'] as $cat => $v) {
+            if (!isset(INS_APP_CATS[$cat]) || !is_array($v)) continue;
+            $b = max(0, (int)($v[0] ?? 0)); $cn = max(0, (int)($v[1] ?? 0)); $cur[$cat] = [$b, $cn];
+            $ob = (int)($old[$cat][0] ?? 0); $oc = (int)($old[$cat][1] ?? 0);
+            $db = $b >= $ob ? $b - $ob : $b; $dc = $cn >= $oc ? $cn - $oc : $cn;
+            if (($db > 0 || $dc > 0) && insCol('px_app_daily', 'cat')) {
+                $u = db()->prepare('UPDATE px_app_daily SET bytes = bytes + ?, conns = conns + ? WHERE node_id = ? AND day = ? AND cat = ?'); $u->execute([$db, $dc, $nid, $day, $cat]);
+                if (!$u->rowCount()) { try { db()->prepare('INSERT INTO px_app_daily (node_id, day, cat, bytes, conns) VALUES (?,?,?,?,?)')->execute([$nid, $day, $cat, $db, $dc]); } catch (\Throwable $e) { $u->execute([$db, $dc, $nid, $day, $cat]); } }
+            }
+        }
+        $m['apps_prev'] = ['since' => $since, 'cats' => $cur];
+    } elseif (is_array($prev['apps_prev'] ?? null)) $m['apps_prev'] = $prev['apps_prev'];
+}
+/** Báo cáo: lưu lượng theo nhóm ứng dụng */
+function insAppReport(int $days, int $nodeId = 0): array {
+    $days = max(1, min(90, $days));
+    if (!insCol('px_app_daily', 'cat')) return ['on' => false, 'cats' => [], 'series' => []];
+    $since = gmdate('Y-m-d', time() - ($days - 1) * 86400);
+    $w = 'day >= ?' . ($nodeId ? ' AND node_id = ' . $nodeId : ''); 
+    $s = db()->prepare("SELECT cat, SUM(bytes) b, SUM(conns) c FROM px_app_daily WHERE $w GROUP BY cat ORDER BY b DESC"); $s->execute([$since]);
+    $rows = $s->fetchAll(); $tot = array_sum(array_map(fn($r) => (int)$r['b'], $rows)) ?: 1;
+    $cats = array_map(fn($r) => ['cat' => $r['cat'], 'name' => INS_APP_CATS[$r['cat']] ?? $r['cat'], 'bytes' => (int)$r['b'], 'conns' => (int)$r['c'], 'pct' => round((int)$r['b'] / $tot * 100, 1)], $rows);
+    $top = array_slice(array_column($cats, 'cat'), 0, 5);
+    $q = db()->prepare("SELECT day, cat, SUM(bytes) b FROM px_app_daily WHERE $w GROUP BY day, cat"); $q->execute([$since]);
+    $series = [];
+    for ($i = $days - 1; $i >= 0; $i--) $series[gmdate('Y-m-d', time() - $i * 86400)] = [];
+    foreach ($q->fetchAll() as $r) if (isset($series[$r['day']])) { $k = in_array($r['cat'], $top, true) ? $r['cat'] : 'rest'; $series[$r['day']][$k] = ($series[$r['day']][$k] ?? 0) + (int)$r['b']; }
+    return ['on' => true, 'days' => $days, 'total' => $tot === 1 && !$rows ? 0 : $tot, 'cats' => $cats, 'top' => $top, 'series' => array_map(fn($k, $v) => ['day' => $k] + $v, array_keys($series), $series)];
+}
+
+/* ======================= 2.52 · 25. Gói gia đình / nhóm: một người mua, chia cho N thành viên, chung lưu lượng ======================= */
+function insFamOn(): bool { return insCol('px_users', 'family_of') && insCol('pt_plans', 'family_max'); }
+function insFamOwnerMax(array $a): int {
+    if (!insFamOn() || empty($a['plan_id'])) return 0;
+    $s = db()->prepare('SELECT family_max FROM pt_plans WHERE id = ?'); $s->execute([(int)$a['plan_id']]); return max(0, min(20, (int)$s->fetchColumn()));
+}
+function insPxRow(?int $id): ?array { if (!$id) return null; $s = db()->prepare('SELECT * FROM px_users WHERE id = ?'); $s->execute([$id]); return $s->fetch() ?: null; }
+function insFamMembers(int $ownerPx): array {
+    $s = db()->prepare('SELECT u.id px, u.u, u.d, a.id, a.email FROM px_users u LEFT JOIN pt_accounts a ON a.px_user_id = u.id WHERE u.family_of = ? ORDER BY u.id'); $s->execute([$ownerPx]);
+    return $s->fetchAll();
+}
+function insFamilyInfo(array $a): array {
+    if (!insFamOn()) return ['role' => 'none'];
+    $px = insPxRow((int)($a['px_user_id'] ?? 0));
+    if ($px && !empty($px['family_of'])) {
+        $o = db()->prepare('SELECT a.email FROM pt_accounts a WHERE a.px_user_id = ?'); $o->execute([(int)$px['family_of']]);
+        return ['role' => 'member', 'owner' => insRefMask((string)$o->fetchColumn())];
+    }
+    $max = insFamOwnerMax($a); if (!$max || !$px) return ['role' => 'none'];
+    $mem = insFamMembers((int)$px['id']);
+    $used = (int)$px['u'] + (int)$px['d'] + array_sum(array_map(fn($r) => (int)$r['u'] + (int)$r['d'], $mem));
+    return ['role' => 'owner', 'max' => $max, 'pool' => (int)$px['transfer_enable'], 'used' => $used, 'over' => in_array((int)$px['id'], insFamilyBlocked(), true),
+        'me_used' => (int)$px['u'] + (int)$px['d'], 'members' => array_map(fn($r) => ['id' => (int)$r['id'], 'email' => (string)$r['email'], 'used' => (int)$r['u'] + (int)$r['d']], $mem)];
+}
+function insFamilyInvite(array $a): array {
+    $info = insFamilyInfo($a); if ($info['role'] !== 'owner') fail('Gói của bạn không có chia sẻ gia đình.');
+    if (count($info['members']) >= $info['max']) fail("Đã đủ {$info['max']} thành viên.");
+    $tok = bin2hex(random_bytes(12));
+    db()->prepare('DELETE FROM pt_family_invites WHERE owner_id = ? AND (used_by IS NOT NULL OR expires_at < ?)')->execute([$a['id'], lnow()]);
+    db()->prepare('INSERT INTO pt_family_invites (token, owner_id, expires_at, created_at) VALUES (?,?,?,?)')->execute([$tok, $a['id'], gmdate('Y-m-d H:i:s', time() + 86400), lnow()]);
+    return ['link' => ptUrl('family?join=' . $tok), 'expires_at' => gmdate('c', time() + 86400)];
+}
+function insFamilyJoin(array $a, string $tok): array {
+    if (!preg_match('/^[a-f0-9]{24}$/', $tok)) fail('Lời mời không hợp lệ.');
+    $s = db()->prepare('SELECT * FROM pt_family_invites WHERE token = ?'); $s->execute([$tok]); $inv = $s->fetch();
+    if (!$inv || $inv['used_by'] || strtotime($inv['expires_at'] . ' UTC') < time()) fail('Lời mời đã hết hạn hoặc đã được dùng.');
+    if ((int)$inv['owner_id'] === (int)$a['id']) fail('Đây là lời mời của chính bạn.');
+    $owner = ptAcc((int)$inv['owner_id']); $info = $owner ? insFamilyInfo($owner) : ['role' => 'none'];
+    if ($info['role'] !== 'owner') fail('Chủ gói không còn gói gia đình.');
+    if (count($info['members']) >= $info['max']) fail('Nhóm đã đủ thành viên.');
+    $my = insPxRow((int)($a['px_user_id'] ?? 0));
+    if ($my && !empty($my['family_of'])) fail('Bạn đang ở một nhóm gia đình khác — rời nhóm đó trước.');
+    if (!empty($a['plan_id']) && $my && (!$my['expired_at'] || strtotime($my['expired_at'] . ' UTC') > time())) fail('Bạn đang có gói riêng còn hạn — hết hạn rồi mới tham gia nhóm được.');
+    $u = ptPxEnsure($a); $op = insPxRow((int)$owner['px_user_id']);
+    db()->prepare('UPDATE pt_family_invites SET used_by = ? WHERE id = ? AND used_by IS NULL')->execute([$a['id'], $inv['id']]);
+    db()->prepare('UPDATE px_users SET family_of = ?, group_id = ?, transfer_enable = ?, u = 0, d = 0, expired_at = ?, speed_limit = ?, device_limit = ?, enabled = 1, updated_at = ? WHERE id = ?')
+        ->execute([$op['id'], $op['group_id'], $op['transfer_enable'], $op['expired_at'], $op['speed_limit'], max(1, min(3, (int)$op['device_limit'] ?: 2)), lnow(), $u['id']]);
+    db()->prepare("UPDATE pt_accounts SET plan_id = ?, last_period = 'family', period_start = ? WHERE id = ?")->execute([$owner['plan_id'], lnow(), $a['id']]);
+    if (function_exists('pxUsersBump')) pxUsersBump();
+    ptNotify($owner, 'family', 'Thành viên mới trong gói gia đình', insRefMask((string)$a['email']) . ' đã tham gia gói của bạn.', false, true);
+    return ['ok' => true];
+}
+/** Chủ gói xoá thành viên / thành viên tự rời */
+function insFamilyLeave(int $memberAccId, string $why): void {
+    $m = ptAcc($memberAccId); $px = $m ? insPxRow((int)$m['px_user_id']) : null;
+    if (!$px || empty($px['family_of'])) fail('Không phải thành viên nhóm.');
+    db()->prepare('UPDATE px_users SET family_of = NULL, expired_at = ?, enabled = 0, updated_at = ? WHERE id = ?')->execute([lnow(), lnow(), $px['id']]);
+    db()->prepare('UPDATE pt_accounts SET plan_id = NULL, last_period = NULL WHERE id = ?')->execute([$memberAccId]);
+    if (function_exists('pxUsersBump')) pxUsersBump();
+    ptNotify($m, 'family', 'Bạn đã rời gói gia đình', $why, false, true);
+}
+/** px_user bị chặn vì cả nhóm dùng hết lưu lượng chung */
+function insFamilyBlocked(): array { return array_values(array_map('intval', json_decode((string)setting('fam_blocked', ''), true) ?: [])); }
+/** Mỗi phút: đồng bộ hạn / nhóm node của thành viên theo chủ gói, tính lưu lượng chung */
+function insFamilyTick(): array {
+    if (!insFamOn()) return [];
+    $owners = db()->query('SELECT DISTINCT family_of FROM px_users WHERE family_of IS NOT NULL')->fetchAll(PDO::FETCH_COLUMN);
+    $blocked = []; $done = [];
+    foreach ($owners as $oid) {
+        $op = insPxRow((int)$oid);
+        $oa = $op ? db()->query('SELECT * FROM pt_accounts WHERE px_user_id = ' . (int)$oid)->fetch() : null;
+        $mem = insFamMembers((int)$oid);
+        if (!$op || !$oa || !insFamOwnerMax($oa)) {   // chủ không còn gói gia đình → thành viên hết hạn
+            foreach ($mem as $r) if ($r['id']) { try { insFamilyLeave((int)$r['id'], 'Chủ gói không còn gói gia đình.'); } catch (\Throwable $e) {} }
+            $done[] = 'fam_dissolve:' . $oid; continue;
+        }
+        $used = (int)$op['u'] + (int)$op['d'] + array_sum(array_map(fn($r) => (int)$r['u'] + (int)$r['d'], $mem));
+        if ((int)$op['transfer_enable'] > 0 && $used >= (int)$op['transfer_enable']) { $blocked[] = (int)$oid; foreach ($mem as $r) $blocked[] = (int)$r['px']; }
+        db()->prepare('UPDATE px_users SET expired_at = ?, group_id = ?, transfer_enable = ?, enabled = ? WHERE family_of = ? AND (COALESCE(expired_at, \'\') <> COALESCE(?, \'\') OR COALESCE(group_id, 0) <> COALESCE(?, 0) OR transfer_enable <> ? OR enabled <> ?)')
+            ->execute([$op['expired_at'], $op['group_id'], $op['transfer_enable'], (int)$op['enabled'], $oid, $op['expired_at'], $op['group_id'], $op['transfer_enable'], (int)$op['enabled']]);
+    }
+    sort($blocked);
+    if (json_encode($blocked) !== json_encode(insFamilyBlocked())) { setSetting('fam_blocked', json_encode($blocked)); if (function_exists('pxUsersBump')) pxUsersBump(); $done[] = 'fam_pool:' . count($blocked); }
+    return $done;
+}
+
+/* ======================= 2.52 · 26. Hoá đơn PDF (in từ trình duyệt) ======================= */
+function insInvoice(int $orderId, ?int $accId = null): array {
+    $s = db()->prepare('SELECT o.*, a.email, a.billing FROM pt_orders o LEFT JOIN pt_accounts a ON a.id = o.account_id WHERE o.id = ?' . ($accId ? ' AND o.account_id = ' . (int)$accId : ''));
+    $s->execute([$orderId]); $o = $s->fetch();
+    if (!$o) fail('Không có đơn hàng này.', 404);
+    $paid = (int)$o['paid']; $rate = max(0, min(30, (float)ptCfg('pt_inv_tax')));
+    $sub = $rate > 0 ? (int)round($paid / (1 + $rate / 100)) : $paid;
+    $kinds = ['new' => 'Mua gói', 'renew' => 'Gia hạn', 'change' => 'Đổi gói', 'reset' => 'Mua lại lưu lượng', 'addon' => 'Mua thêm lưu lượng', 'auto' => 'Tự gia hạn', 'gift' => 'Quà tặng'];
+    $buyer = json_decode((string)($o['billing'] ?? ''), true) ?: [];
+    return ['no' => 'INV-' . substr((string)$o['created_at'], 0, 4) . '-' . str_pad((string)$o['id'], 6, '0', STR_PAD_LEFT), 'date' => iso($o['created_at']), 'trade_no' => $o['trade_no'],
+        'seller' => ['name' => ptCfg('pt_inv_company') ?: (function_exists('ptTitle') ? ptTitle() : ''), 'address' => ptCfg('pt_inv_address'), 'tax_id' => ptCfg('pt_inv_tax_id'), 'email' => ptCfg('pt_inv_email'), 'note' => ptCfg('pt_inv_note')],
+        'buyer' => ['email' => $o['email'], 'name' => (string)($buyer['name'] ?? ''), 'tax_id' => (string)($buyer['tax_id'] ?? ''), 'address' => (string)($buyer['address'] ?? '')],
+        'items' => [['name' => ($kinds[$o['kind']] ?? $o['kind']) . ' — ' . $o['plan_name'], 'period' => $o['period'], 'price' => (int)$o['price'], 'discount' => (int)($o['discount'] ?? 0), 'credit' => (int)($o['credit'] ?? 0)]],
+        'paid' => $paid, 'subtotal' => $sub, 'tax_rate' => $rate, 'tax' => $paid - $sub, 'coupon' => $o['coupon'] ?? null, 'currency' => ptCur(), 'decimals' => PT_DEC[ptCur()] ?? 0];
+}
+function insBillingSave(array $a, array $in): array {
+    $b = ['name' => mb_substr(trim((string)($in['name'] ?? '')), 0, 120), 'tax_id' => mb_substr(trim((string)($in['tax_id'] ?? '')), 0, 40), 'address' => mb_substr(trim((string)($in['address'] ?? '')), 0, 250)];
+    if ($b['tax_id'] !== '' && !preg_match('/^[A-Za-z0-9.\- ]{4,40}$/', $b['tax_id'])) fail('Mã số thuế không hợp lệ.');
+    db()->prepare('UPDATE pt_accounts SET billing = ? WHERE id = ?')->execute([json_encode($b, JSON_UNESCAPED_UNICODE), $a['id']]);
+    return $b;
+}
+
+/* ======================= 2.52 · 27. Nhật ký bảo mật cho khách ======================= */
+const INS_SEC_KINDS = ['password' => 'Đổi mật khẩu', 'email' => 'Đổi email', 'totp_on' => 'Bật xác minh 2 bước', 'totp_off' => 'Tắt xác minh 2 bước', 'recovery' => 'Tạo mã khôi phục mới',
+    'passkey_add' => 'Thêm passkey', 'passkey_del' => 'Xoá passkey', 'lockdown' => 'Đăng xuất mọi thiết bị khác (không phải tôi)', 'revoke' => 'Đăng xuất một thiết bị'];
+function insSecEvent(array $a, string $kind, string $detail = ''): void {
+    if (!isset(INS_SEC_KINDS[$kind]) || !insCol('pt_sec_events', 'kind')) return;
+    try { db()->prepare('INSERT INTO pt_sec_events (account_id, kind, detail, ip, ua, created_at) VALUES (?,?,?,?,?,?)')->execute([(int)$a['id'], $kind, mb_substr($detail, 0, 200), clientIp(), mb_substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 200), lnow()]); } catch (\Throwable $e) {}
+}
+function insSecurityOut(array $a): array {
+    $dev = fn($ua) => function_exists('deviceName') ? deviceName((string)$ua) : mb_substr((string)$ua, 0, 60);
+    $l = db()->prepare('SELECT ip, country, place, ua, via, ok, new_place, created_at FROM pt_login_log WHERE account_id = ? AND created_at >= ? ORDER BY id DESC LIMIT 40');
+    try { $l->execute([$a['id'], gmdate('Y-m-d H:i:s', time() - 60 * 86400)]); $logins = $l->fetchAll(); } catch (\Throwable $e) { $logins = []; }
+    $ev = [];
+    if (insCol('pt_sec_events', 'kind')) { $e = db()->prepare('SELECT kind, detail, ip, ua, created_at FROM pt_sec_events WHERE account_id = ? ORDER BY id DESC LIMIT 30'); $e->execute([$a['id']]); $ev = $e->fetchAll(); }
+    $fails = count(array_filter($logins, fn($r) => !(int)$r['ok'] && strtotime($r['created_at'] . ' UTC') > time() - 7 * 86400));
+    return ['logins' => array_map(fn($r) => ['ip' => $r['ip'], 'country' => $r['country'], 'place' => $r['place'], 'device' => $dev($r['ua']), 'via' => $r['via'], 'ok' => (bool)(int)$r['ok'], 'new_place' => (bool)(int)$r['new_place'], 'at' => iso($r['created_at'])], $logins),
+        'events' => array_map(fn($r) => ['kind' => $r['kind'], 'title' => INS_SEC_KINDS[$r['kind']] ?? $r['kind'], 'detail' => $r['detail'], 'ip' => $r['ip'], 'device' => $dev($r['ua']), 'at' => iso($r['created_at'])], $ev),
+        'fails_7d' => $fails, 'twofa' => !empty($a['totp_on'])];
+}
+function insSecLockdown(array $a): array {
+    $s = db()->prepare('UPDATE pt_sessions SET revoked_at = ? WHERE account_id = ? AND id <> ? AND revoked_at IS NULL'); $s->execute([lnow(), $a['id'], (int)($a['_sid'] ?? 0)]);
+    insSecEvent($a, 'lockdown', $s->rowCount() . ' thiết bị');
+    ptNotify($a, 'security', 'Đã đăng xuất mọi thiết bị khác', 'Bạn vừa báo có đăng nhập lạ. Hãy đổi mật khẩu và bật xác minh 2 bước để an toàn.', true, true);
+    return ['ok' => true, 'revoked' => $s->rowCount()];
+}
+
+/* ======================= 2.52 · 28. Bản đồ node cho khách ======================= */
+function insNodeMap(array $a): array {
+    $s = db()->prepare('SELECT * FROM px_users WHERE id = ?'); $s->execute([(int)($a['px_user_id'] ?? 0)]); $u = $s->fetch();
+    if (!$u || empty($a['plan_id'])) return ['nodes' => [], 'has_plan' => false];
+    $sc = insSelfCheck($a);
+    return ['has_plan' => true, 'nodes' => $sc['nodes'], 'ip' => $sc['ip'], 'country' => function_exists('ptVisitorCountry') ? (string)ptVisitorCountry() : ''];
+}

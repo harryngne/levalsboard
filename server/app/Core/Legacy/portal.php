@@ -55,6 +55,9 @@ const PT_SETTINGS = [
     // 2.0.5: pháp lý (trống = mẫu mặc định) · dòng bản quyền · IP thoát của VPN (dòng "IP của bạn" trên landing)
     'pt_legal_terms' => '', 'pt_legal_privacy' => '', 'pt_legal_cookies' => '', 'pt_legal_email' => '', 'pt_copyright' => 'Levals VPN', 'pt_exit_ips' => '', 'pt_ip_bar' => '1',
     'pt_status_on' => '1', 'pt_checkin_remind' => '1', 'pt_passkey_rp' => '',
+    'pt_inv_company' => '', 'pt_inv_address' => '', 'pt_inv_tax_id' => '', 'pt_inv_email' => '', 'pt_inv_tax' => '0', 'pt_inv_note' => '',   // 2.52: hoá đơn
+    'pt_ref_on' => '0', 'pt_ref_days' => '7', 'pt_ref_gb' => '0', 'pt_tg_renew' => '1', 'pt_ai_ticket_auto' => '1',   // 2.51
+    'pt_status_unlock' => '1', 'pt_trial_on' => '0', 'pt_trial_plan' => '', 'pt_trial_hours' => '24', 'pt_trial_gb' => '2', 'pt_trial_ip_max' => '1',   // 2.50
     'pt_levels_on' => '1', 'pt_tiers' => '', 'pt_checkin_on' => '1', 'pt_checkin_mb' => '100,150,200,250,300,400,1024',
     'pt_hook_allow' => '',
     // 2.5.0: đăng nhập OAuth (portal_oauth.php) — bật/tắt, Client ID, Client Secret từng nhà cung cấp; GitLab tự host: đổi pt_oa_gitlab_url
@@ -433,6 +436,7 @@ function ptPlanRow(array $r): array {
     foreach (['id', 'group_id', 'speed_limit', 'device_limit', 'tcp_limit', 'capacity', 'sort'] as $k) if (array_key_exists($k, $r)) $r[$k] = $r[$k] === null ? null : (int)$r[$k];
     $r['tcp_limit'] = (int)($r['tcp_limit'] ?? 0);
     if (array_key_exists('adblock', $r)) $r['adblock'] = (bool)(int)$r['adblock'];   // 2.49
+    if (array_key_exists('family_max', $r)) $r['family_max'] = max(0, min(20, (int)$r['family_max']));   // 2.52
     $r['transfer_gb'] = (float)$r['transfer_gb'];
     $r['addon_gb'] = (float)($r['addon_gb'] ?? 0);
     $allPeriods = array_merge(array_keys(PT_PERIODS), ['reset', 'addon']);
@@ -685,6 +689,7 @@ function ptBuy(int $accId, int $planId, string $period, string $via = 'user', ?s
     catch (Throwable $e) { if ($pdo->inTransaction()) $pdo->rollBack(); throw $e; }
     $a = ptAcc($accId);
     ptCommission($a, $oid, $q['pay']);
+    if (function_exists('insRefAfterBuy')) insRefAfterBuy($accId, $oid, (int)$q['pay']);   // 2.51: thưởng giới thiệu bạn bè
     ptNotify($a, 'order', "$label thành công", $external ? ($q['pay'] > 0 ? 'Quản trị viên đã kích hoạt gói (đã thanh toán ' . ptMoney($q['pay']) . ').' : 'Quản trị viên đã tặng / kích hoạt gói cho bạn.') : ($free ? 'Kích hoạt từ mã quà tặng.' : 'Đã thanh toán ' . ptMoney($q['pay']) . ' từ số dư ví' . ($q['discount'] ? ' (giảm ' . ptMoney($q['discount']) . ')' : '') . '. Số dư còn ' . ptMoney((int)$a['balance']) . '.'), true, true);
     if ($q['pay'] > 0 && $via !== 'admin') ptAdminTg("🧾 {$a['email']}: $label — " . ptMoney($q['pay']));
     if (function_exists('plugin_action')) {
@@ -1225,7 +1230,7 @@ function ptTick(): array {
             if ($exp && $a['remind_expire']) foreach ($days as $d) {
                 $left = $exp - $now; $key = "e$d:" . $a['u_exp'];
                 if ($left > 0 && $left <= $d * 86400 && empty($st[$key])) {
-                    ptNotify($a, 'expire', 'Gói sắp hết hạn', 'Gói của bạn hết hạn lúc ' . gmdate('H:i d/m/Y', $exp) . ' (UTC), còn khoảng ' . max(1, (int)ceil($left / 86400)) . ' ngày.' . ($a['auto_renew'] ? ' Gói sẽ tự gia hạn nếu đủ số dư.' : ' Gia hạn để không bị gián đoạn.'));
+                    (function_exists('insRemindNotify') ? 'insRemindNotify' : 'ptNotify')($a, 'expire', 'Gói sắp hết hạn', 'Gói của bạn hết hạn lúc ' . gmdate('H:i d/m/Y', $exp) . ' (UTC), còn khoảng ' . max(1, (int)ceil($left / 86400)) . ' ngày.' . ($a['auto_renew'] ? ' Gói sẽ tự gia hạn nếu đủ số dư.' : ' Gia hạn để không bị gián đoạn.'));
                     foreach ($days as $d2) if ($d2 >= $d) $st["e$d2:" . $a['u_exp']] = 1;
                     $ch = true; break;
                 }
@@ -1234,7 +1239,7 @@ function ptTick(): array {
             if ($te > 0 && $a['remind_traffic']) { rsort($pcts); foreach ($pcts as $p) {
                 $key = "t$p:" . ($a['u_lr'] ?: $a['period_start']);
                 if (($a['u_u'] + $a['u_d']) >= $te * $p / 100 && empty($st[$key])) {
-                    ptNotify($a, 'traffic', "Đã dùng $p% lưu lượng", 'Đã dùng ' . ptGb((int)$a['u_u'] + (int)$a['u_d']) . ' / ' . ptGb($te) . '. Mua thêm lưu lượng hoặc đổi gói nếu cần.');
+                    (function_exists('insRemindNotify') ? 'insRemindNotify' : 'ptNotify')($a, 'traffic', "Đã dùng $p% lưu lượng", 'Đã dùng ' . ptGb((int)$a['u_u'] + (int)$a['u_d']) . ' / ' . ptGb($te) . '. Mua thêm lưu lượng hoặc đổi gói nếu cần.');
                     foreach ($pcts as $p2) if ($p2 <= $p) $st["t$p2:" . ($a['u_lr'] ?: $a['period_start'])] = 1;
                     $ch = true; break;
                 }
@@ -1370,6 +1375,7 @@ function ptAccOut(array $a): array {
     $c = db()->prepare("SELECT COUNT(*) FROM pt_notifs WHERE account_id = ? AND read_at IS NULL"); $c->execute([$a['id']]);
     return ['id' => (int)$a['id'], 'email' => $a['email'], 'balance' => (int)$a['balance'], 'commission' => (int)$a['commission'], 'auto_renew' => (bool)$a['auto_renew'],
         'has_plan' => !empty($a['plan_id']),
+        'family' => function_exists('insFamilyInfo') && !empty($a['plan_id']) ? (fn($r) => $r === 'none' ? null : $r)(insFamilyInfo($a)['role']) : null,   // 2.52
         'remind_expire' => (bool)$a['remind_expire'], 'remind_traffic' => (bool)$a['remind_traffic'], 'notify_login' => (bool)$a['notify_login'],
         'telegram' => $a['tg_id'] ? ($a['tg_name'] ?: 'Telegram') : null, 'google' => (bool)$a['google_sub'], 'apple' => (bool)($a['apple_sub'] ?? null), 'two_factor' => function_exists('ptHas2fa') && ptHas2fa($a), 'remind_checkin' => (bool)($a['remind_checkin'] ?? 1), 'has_password' => $a['pass_hash'] !== null,
         'created_at' => iso($a['created_at']), 'unread' => (int)$c->fetchColumn(), 'role' => $a['role'] ?? 'user', 'withdraw_lock' => (bool)($a['withdraw_lock'] ?? false), 'totp_on' => !empty($a['totp_on']), 'passkey_on' => function_exists('ptPasskeys') && (bool)ptPasskeys((int)$a['id']), 'cashable' => min((int)$a['balance'], max(0, (int)($a['cashable'] ?? 0))),
@@ -1564,6 +1570,35 @@ function portalRoute(string $action): void {
     case 'pt_status':
         if (ptCfg('pt_status_on') === '0') fail('Trang trạng thái đang tắt.', 404);
         ptRate('st:' . clientIp(), 60); out(ptStatusOut());
+    case 'pt_security':   // 2.52: nhật ký bảo mật của khách
+        $a = ptRequire(); session_write_close_compat(); out(insSecurityOut($a));
+    case 'pt_security_lockdown':
+        $a = ptRequire(); requirePost(); ptRate('lock:' . $a['id'], 5); out(insSecLockdown($a));
+    case 'pt_invoice':   // 2.52: hoá đơn của đơn hàng
+        $a = ptRequire(); session_write_close_compat(); out(insInvoice((int)($_GET['id'] ?? 0), (int)$a['id']));
+    case 'pt_billing':
+        $a = ptRequire(); requirePost(); out(['ok' => true, 'billing' => insBillingSave($a, input())]);
+    case 'pt_family':   // 2.52: gói gia đình
+        $a = ptRequire(); session_write_close_compat(); out(insFamilyInfo($a));
+    case 'pt_family_invite':
+        $a = ptRequire(); requirePost(); ptRate('fi:' . $a['id'], 10); out(insFamilyInvite($a));
+    case 'pt_family_join':
+        $a = ptRequire(); requirePost(); ptRate('fj:' . $a['id'], 10); out(insFamilyJoin($a, (string)(input()['token'] ?? '')));
+    case 'pt_family_remove': {
+        $a = ptRequire(); requirePost(); $mid = int_in('id');
+        if ($mid === (int)$a['id']) { insFamilyLeave($mid, 'Bạn đã tự rời nhóm.'); out(['ok' => true]); }
+        $info = insFamilyInfo($a); if ($info['role'] !== 'owner' || !in_array($mid, array_column($info['members'], 'id'), true)) fail('Không phải thành viên của nhóm bạn.', 403);
+        insFamilyLeave($mid, 'Chủ gói đã xoá bạn khỏi nhóm.'); out(['ok' => true] + insFamilyInfo($a));
+    }
+    case 'pt_nodemap':   // 2.52: bản đồ node
+        $a = ptRequire(); session_write_close_compat(); ptRate('nm:' . $a['id'], 20); out(insNodeMap($a));
+    case 'pt_selfcheck':   // 2.50: khách tự kiểm tra kết nối
+        $a = ptRequire(); session_write_close_compat(); ptRate('sc:' . $a['id'], 20); out(insSelfCheck($a));
+    case 'pt_trial':   // 2.50: dùng thử tự động
+        $a = ptRequire(); out(insTrialInfo($a));
+    case 'pt_trial_claim':
+        $a = ptRequire(); requirePost(); ptRate('tr:' . clientIp(), 10); $r = insTrialClaim($a, (string)(input()['device'] ?? ''));
+        out($r + ['account' => ptAccOut(ptAcc((int)$a['id']))]);
     // 2.3.0: xác minh 2 bước (portal_2fa.php)
     case 'pt_2fa': case 'pt_2fa_proof_opts': case 'pt_totp_setup': case 'pt_totp_enable': case 'pt_totp_disable': case 'pt_recovery_new':
     case 'pt_passkey_opts': case 'pt_passkey_add': case 'pt_passkey_del': case 'pt_2fa_opts': case 'pt_2fa_verify':
@@ -1799,7 +1834,7 @@ function portalRoute(string $action): void {
     case 'pt_invite':
         $a = ptRequire(); session_write_close_compat();
         $q = function (string $sql) use ($a) { $s = db()->prepare($sql); $s->execute([$a['id']]); return $s->fetchAll(); };
-        out(['commission' => (int)$a['commission'], 'rate' => $a['comm_rate'] !== null ? (int)$a['comm_rate'] : (int)ptCfg('pt_comm_rate'),
+        out(['ref' => function_exists('insRefInfo') ? insRefInfo($a) : ['on' => false], 'commission' => (int)$a['commission'], 'rate' => $a['comm_rate'] !== null ? (int)$a['comm_rate'] : (int)ptCfg('pt_comm_rate'),
             'invited' => (int)$q('SELECT COUNT(*) c FROM pt_accounts WHERE invited_by = ?')[0]['c'], 'earned' => (int)$q("SELECT COALESCE(SUM(amount),0) s FROM pt_comm_log WHERE account_id = ? AND status = 'done'")[0]['s'],
             'pending' => (int)$q("SELECT COALESCE(SUM(amount),0) s FROM pt_comm_log WHERE account_id = ? AND status = 'pending'")[0]['s'], 'review' => ptCommManual($a),
             'codes' => array_map(fn($c) => ['id' => (int)$c['id'], 'code' => $c['code'], 'uses' => (int)$c['uses'], 'pv' => (int)($c['pv'] ?? 0), 'created_at' => iso($c['created_at'])], $q('SELECT * FROM pt_invites WHERE account_id = ? ORDER BY id DESC')),
@@ -1932,6 +1967,7 @@ function portalRoute(string $action): void {
         $id = (int)db()->lastInsertId();
         db()->prepare('INSERT INTO pt_ticket_msgs (ticket_id, body, created_at) VALUES (?,?,?)')->execute([$id, $body, lnow()]);
         ptTgTicketNotify($id, $a, $sub, $body);   // 11.21: báo ticket kiểu Xboard
+        if (function_exists('insTicketAutoDraft')) insTicketAutoDraft($id);   // 2.51: AI soạn sẵn trả lời
         if (function_exists('plugin_action')) { try { plugin_action('ticket.create.after', ['id' => $id, 'account' => $a, 'subject' => $sub, 'body' => $body]); } catch (\Throwable $pe) {} }
         out(['ok' => true, 'id' => $id]);
 
@@ -1944,6 +1980,7 @@ function portalRoute(string $action): void {
         db()->prepare('INSERT INTO pt_ticket_msgs (ticket_id, body, created_at) VALUES (?,?,?)')->execute([$t['id'], $body, lnow()]);
         db()->prepare("UPDATE pt_tickets SET status = 'open', last_from = 'user', updated_at = ? WHERE id = ?")->execute([lnow(), $t['id']]);
         ptTgTicketNotify((int)$t['id'], $a, (string)$t['subject'], $body);
+        if (function_exists('insTicketAutoDraft')) insTicketAutoDraft((int)$t['id']);   // 2.51
         if (function_exists('plugin_action')) { try { plugin_action('ticket.reply.user.after', ['id' => (int)$t['id'], 'account' => $a, 'subject' => (string)$t['subject'], 'body' => $body]); } catch (\Throwable $pe) {} }
         $t = db()->query('SELECT * FROM pt_tickets WHERE id = ' . (int)$t['id'])->fetch();
         out(['ok' => true, 'ticket' => ptTicketOut($t, true)]);
@@ -1990,6 +2027,7 @@ function portalRoute(string $action): void {
         db()->prepare('UPDATE pt_accounts SET pass_hash = ?, updated_at = ? WHERE id = ?')->execute([password_hash($new, PASSWORD_DEFAULT), lnow(), $a['id']]);
         db()->prepare('UPDATE pt_sessions SET revoked_at = ? WHERE account_id = ? AND id <> ? AND revoked_at IS NULL')->execute([lnow(), $a['id'], $a['_sid']]);
         ptNotify($a, 'system', 'Mật khẩu đã được đổi', 'Các thiết bị khác đã bị đăng xuất.', true, true);
+        if (function_exists('insSecEvent')) insSecEvent($a, 'password');   // 2.52
         out(['ok' => true]);
 
     case 'pt_email':
@@ -2005,6 +2043,7 @@ function portalRoute(string $action): void {
         if (ptAccByEmail($email)) fail('Email này đã được dùng cho tài khoản khác.');
         ptOtpCheck($email, 'email', (string)($inEm['code'] ?? ''));
         db()->prepare('UPDATE pt_accounts SET email = ?, updated_at = ? WHERE id = ?')->execute([$email, lnow(), $a['id']]);
+        if (function_exists('insSecEvent')) insSecEvent($a, 'email', $a['email'] . ' → ' . $email);   // 2.52
         ptMail($a['email'], 'Email đăng nhập đã được đổi', "Email đăng nhập " . ptTitle() . " của bạn đã đổi sang $email. Nếu không phải bạn, liên hệ hỗ trợ ngay.", ['heading' => 'Email đăng nhập đã được đổi', 'button' => ['Liên hệ hỗ trợ', ptUrl('tickets')]]);
         out(['ok' => true, 'account' => ptAccOut(ptAcc((int)$a['id']))]);
 
@@ -2034,6 +2073,7 @@ function portalRoute(string $action): void {
         $a = ptRequire(); requirePost();
         $id = int_in('id');
         if ($id) db()->prepare('UPDATE pt_sessions SET revoked_at = ? WHERE id = ? AND account_id = ? AND id <> ?')->execute([lnow(), $id, $a['id'], $a['_sid']]);
+        if (function_exists('insSecEvent')) insSecEvent($a, 'revoke', $id ? '#' . $id : 'tất cả');   // 2.52
         else db()->prepare('UPDATE pt_sessions SET revoked_at = ? WHERE account_id = ? AND id <> ? AND revoked_at IS NULL')->execute([lnow(), $a['id'], $a['_sid']]);
         out(['ok' => true]);
 
@@ -2132,6 +2172,7 @@ function ptAdminSettings(): array {
     $o['_hooks'] = ['sepay' => ptHookUrl('sepay'), 'casso' => ptHookUrl('casso'), 'pay2s' => ptHookUrl('pay2s'), 'stripe' => ptHookUrl('stripe'), 'nowpayments' => ptHookUrl('nowpayments'), 'epay' => ptHookUrl('epay'), 'coinbase' => ptHookUrl('coinbase'), 'btcpay' => ptHookUrl('btcpay'), 'coinpay' => ptHookUrl('coinpay'), 'payos' => ptHookUrl('payos'), 'zalopay' => ptHookUrl('zalopay'), 'momo' => ptHookUrl('momo'), 'jangopay' => ptHookUrl('jangopay')];
     $o['_url'] = ptBase();
     $o['_oauth'] = ptOauthAdmin();   // 2.5.0
+    if (function_exists('insTrialStats')) $o['_trial'] = insTrialStats();   // 2.50
     $o['_ai'] = ['providers' => array_map(fn($k, $d) => ['id' => $k] + $d, array_keys(ptAiProviders()), ptAiProviders()), 'on' => ptAiOn()];   // 2.6.0
     $o['_mail'] = ['ready' => ptMailConfigured(), 'drivers' => array_map(fn($k, $d) => ['id' => $k, 'name' => $d['name'], 'f' => $d['f']], array_keys(ptMailDrivers()), ptMailDrivers())];
     $o['_banks'] = array_map(fn($b) => ['bin' => $b[0], 'code' => $b[1], 'short' => $b[2], 'name' => $b[3]], PT_BANKS);   // 11.38: gợi ý khi gõ mã ngân hàng
@@ -2304,6 +2345,7 @@ function portalAdminRoute(string $action): void {
         if ($kind === 'notice') ptEnsureNoticeCols();
         [$table, $fields] = PT_KINDS[$kind]; $cols = []; $vals = [];
         if ($kind === 'plan' && function_exists('insCol') && insCol('pt_plans', 'adblock')) { $fields['adblock'] = 'b'; if (function_exists('pxUsersBump')) pxUsersBump(); }   // 2.49: AdShield cho cả gói
+        if ($kind === 'plan' && function_exists('insCol') && insCol('pt_plans', 'family_max')) $fields['family_max'] = 'i';   // 2.52: gói gia đình
         foreach ($fields as $f => $t) {
             $v = $in[$f] ?? null;
             if ($t[0] === 's') $v = mb_substr(trim((string)$v), 0, (int)substr($t, 1));
@@ -2603,11 +2645,13 @@ function portalAdminRoute(string $action): void {
         session_write_close_compat();
         out(['tickets' => array_map('ptTicketOut', db()->query("SELECT t.*, a.email FROM pt_tickets t LEFT JOIN pt_accounts a ON a.id = t.account_id ORDER BY t.status = 'closed', t.updated_at DESC LIMIT 200")->fetchAll())]);
 
+    case 'admin_pt_invoice':   // 2.52: hoá đơn của đơn hàng bất kỳ
+        session_write_close_compat(); out(insInvoice((int)($_GET['id'] ?? 0)));
     case 'admin_pt_ticket':
         session_write_close_compat();
         $s = db()->prepare('SELECT t.*, a.email FROM pt_tickets t LEFT JOIN pt_accounts a ON a.id = t.account_id WHERE t.id = ?'); $s->execute([(int)($_GET['id'] ?? 0)]); $t = $s->fetch();
         if (!$t) fail('Không có ticket này.', 404);
-        out(['ticket' => ptTicketOut($t, true)]);
+        out(['ticket' => ptTicketOut($t, true) + insTicketDraftOut($t)]);
 
     case 'admin_pt_ticket_reply':
         requirePost(); $s = db()->prepare('SELECT * FROM pt_tickets WHERE id = ?'); $s->execute([int_in('id')]); $t = $s->fetch(); if (!$t) fail('Không có ticket này.', 404);
@@ -2686,7 +2730,7 @@ function portalAdminRoute(string $action): void {
         adminLog('portal', "gửi email/thông báo ($target) tới $sentCount người nhận: $rawTitle");
         out(['ok' => true, 'sent' => $sentCount, 'mail_ready' => ptMailReady()]);
 
-    case 'admin_pt_ai_reply': case 'admin_pt_ai_doc': case 'admin_pt_ai_test': ptAiAction($action);   // 2.6.0
+    case 'admin_pt_ai_reply': case 'admin_pt_ai_doc': case 'admin_pt_ai_test': case 'admin_pt_ai_models': ptAiAction($action);   // 2.6.0
     case 'admin_pt_jp_keygen':   // 2.7.0
         requirePost(); out(ptJpKeygen());
     case 'admin_pt_jp_test':

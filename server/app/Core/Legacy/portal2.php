@@ -396,6 +396,7 @@ function ptH(string $s): string { return htmlspecialchars($s, ENT_QUOTES | ENT_H
 
 function ptTgBot(array $j): void {
     if (isset($j['chat_join_request']) && is_array($j['chat_join_request'])) { ptTgJoin($j['chat_join_request']); return; }
+    if (isset($j['callback_query']) && is_array($j['callback_query'])) { if (function_exists('insTgCallback')) insTgCallback($j['callback_query']); return; }   // 2.51: nút gia hạn
     $msg = $j['message'] ?? null; if (!is_array($msg) || !isset($msg['text'])) return;
     $chat = (string)($msg['chat']['id'] ?? ''); if ($chat === '') return;
     $private = ($msg['chat']['type'] ?? '') === 'private';
@@ -458,6 +459,11 @@ function ptTgBot(array $j): void {
         $st = ptState($a);
         $say("Tài khoản: {$a['email']}\nGói: " . ($st['plan']['name'] ?? '—') . "\nHết hạn: " . (!empty($st['expired_at']) ? gmdate('d/m/Y H:i', strtotime($st['expired_at'])) . ' UTC' : 'không giới hạn')
             . "\nĐã dùng: " . ptGb((int)(($st['u'] ?? 0) + ($st['d'] ?? 0))) . ' / ' . (!empty($st['transfer']) ? ptGb((int)$st['transfer']) : 'không giới hạn') . "\nSố dư: " . ptMoney((int)$a['balance'])); return;
+    case '/renew':   // 2.51: gia hạn ngay trong Telegram (trừ số dư, có xác nhận)
+        if (!$priv() || !($a = $bound())) return;
+        if (!function_exists('insTgOn') || !insTgOn()) { $say('Gia hạn qua Telegram đang tắt — mở trang khách: ' . ptUrl('plans')); return; }
+        [$t, $kb] = insTgRenewOffer($a);
+        ptTgApi('sendMessage', ['chat_id' => $chat, 'text' => $t, 'disable_web_page_preview' => true, 'reply_markup' => ['inline_keyboard' => $kb]]); return;
     case '/myid':
         $say("Chat ID của bạn: $chat\n(dán vào ô \"Chat ID quản trị\" trong trang quản trị để nhận báo ticket, thanh toán)"); return;
     case '/help':
@@ -960,7 +966,7 @@ function ptStaffRoute(string $action): void {
         $s = db()->prepare('SELECT t.*, a.email FROM pt_tickets t LEFT JOIN pt_accounts a ON a.id = t.account_id WHERE t.id = ?'); $s->execute([(int)($_GET['id'] ?? 0)]); $t = $s->fetch();
         if (!$t) fail('Không có ticket này.', 404);
         $acc = ptAcc((int)$t['account_id']);
-        out(['ticket' => ptTicketOut($t, true), 'customer' => $acc ? ptStaffCustomer($acc) : null, 'ai' => ptAiOn()]);
+        out(['ticket' => ptTicketOut($t, true) + insTicketDraftOut($t), 'customer' => $acc ? ptStaffCustomer($acc) : null, 'ai' => ptAiOn()]);
     case 'pt_staff_reply':
         requirePost();
         $s = db()->prepare('SELECT * FROM pt_tickets WHERE id = ?'); $s->execute([int_in('id')]); $t = $s->fetch(); if (!$t) fail('Không có ticket này.', 404);
@@ -983,6 +989,7 @@ function ptStaffCustomer(array $a): array {
 }
 /** Trả lời ticket (admin / nhân viên / Telegram) + báo khách */
 function ptTicketAnswer(array $t, string $who, string $body, bool $close): void {
+    if ($body !== '' && function_exists('insCol') && insCol('pt_tickets', 'ai_draft')) db()->prepare('UPDATE pt_tickets SET ai_draft = NULL, ai_draft_at = NULL WHERE id = ?')->execute([$t['id']]);   // 2.51
     if ($body !== '') {
         db()->prepare('INSERT INTO pt_ticket_msgs (ticket_id, admin, body, created_at) VALUES (?,?,?,?)')->execute([$t['id'], $who, $body, lnow()]);
         $a = ptAcc((int)$t['account_id']); if ($a) ptNotify($a, 'ticket', 'Hỗ trợ đã trả lời: ' . $t['subject'], mb_substr($body, 0, 500));

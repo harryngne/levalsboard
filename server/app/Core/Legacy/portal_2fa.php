@@ -191,6 +191,7 @@ function pt2faAction(string $action): never {
             $codes = ptRecoveryLeft($a) ? null : ptRecoveryNew((int)$a['id']);
             ptNotify($a, 'system', 'Đã bật xác minh 2 bước', 'Từ giờ đăng nhập cần thêm mã 6 số từ ứng dụng xác minh. Không phải bạn? Đổi mật khẩu ngay.');
             if (($a['role'] ?? '') !== 'user') adminLog('2fa', 'bật ứng dụng xác minh · ' . $a['email']);
+            if (function_exists('insSecEvent')) insSecEvent($a, 'totp_on');   // 2.52
             out(['ok' => true, 'codes' => $codes] + pt2faOut(ptAcc((int)$a['id'])));
         case 'pt_totp_disable':
             $a = ptRequire(); requirePost(); ptRate('2fa:' . $a['id'], 10);
@@ -199,11 +200,13 @@ function pt2faAction(string $action): never {
             $a = ptAcc((int)$a['id']); if (!ptHas2fa($a)) db()->prepare('UPDATE pt_accounts SET recovery_codes = NULL WHERE id = ?')->execute([$a['id']]);
             ptNotify($a, 'system', 'Đã tắt ứng dụng xác minh', 'Đăng nhập không còn hỏi mã 6 số. Không phải bạn? Đổi mật khẩu ngay.');
             if (($a['role'] ?? '') !== 'user') adminLog('2fa', 'tắt ứng dụng xác minh · ' . $a['email']);
+            if (function_exists('insSecEvent')) insSecEvent($a, 'totp_off');   // 2.52
             out(['ok' => true] + pt2faOut(ptAcc((int)$a['id'])));
         case 'pt_recovery_new':
             $a = ptRequire(); requirePost(); ptRate('2fa:' . $a['id'], 10);
             if (!ptHas2fa($a)) fail('Bật xác minh 2 bước trước.');
             pt2faProof($a, $in);
+            if (function_exists('insSecEvent')) insSecEvent($a, 'recovery');   // 2.52
             out(['ok' => true, 'codes' => ptRecoveryNew((int)$a['id'])] + pt2faOut(ptAcc((int)$a['id'])));
         case 'pt_passkey_opts':
             $a = ptRequire(); requirePost(); ptRate('2fa:' . $a['id'], 20);
@@ -227,6 +230,7 @@ function pt2faAction(string $action): never {
             $codes = ptRecoveryLeft($a) ? null : ptRecoveryNew((int)$a['id']);
             ptNotify($a, 'system', 'Đã thêm passkey', 'Passkey "' . $name . '" có thể dùng để xác minh khi đăng nhập. Không phải bạn? Xoá passkey và đổi mật khẩu ngay.');
             if (($a['role'] ?? '') !== 'user') adminLog('2fa', 'thêm passkey ' . $name . ' · ' . $a['email']);
+            if (function_exists('insSecEvent')) insSecEvent($a, 'passkey_add');   // 2.52
             out(['ok' => true, 'codes' => $codes] + pt2faOut(ptAcc((int)$a['id'])));
         case 'pt_passkey_del':
             $a = ptRequire(); requirePost(); ptRate('2fa:' . $a['id'], 10);
@@ -234,6 +238,7 @@ function pt2faAction(string $action): never {
             db()->prepare('DELETE FROM pt_passkeys WHERE id = ? AND account_id = ?')->execute([int_in('id'), $a['id']]);
             $a = ptAcc((int)$a['id']); if (!ptHas2fa($a)) db()->prepare('UPDATE pt_accounts SET recovery_codes = NULL WHERE id = ?')->execute([$a['id']]);
             if (($a['role'] ?? '') !== 'user') adminLog('2fa', 'xoá passkey · ' . $a['email']);
+            if (function_exists('insSecEvent')) insSecEvent($a, 'passkey_del');   // 2.52
             out(['ok' => true] + pt2faOut(ptAcc((int)$a['id'])));
         // ---- bước 2 khi đăng nhập ----
         case 'pt_2fa_opts':

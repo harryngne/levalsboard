@@ -93,6 +93,9 @@ class ApiController extends Controller
             $res = new JsonResponse(['error' => 'Máy chủ gặp lỗi, thử lại sau.', 'code' => 'server_error'], 500);
         }
         if ($rest) $res = $this->restify($res);
+        // 2.52.2: Cloudflare thay mọi 502/504 của máy gốc bằng trang lỗi riêng → khách mất lý do lỗi (vd. "Google AI báo lỗi…").
+        // Lỗi do dịch vụ bên ngoài (AI, cổng thanh toán, Telegram…) trả 424 — mã lỗi trong JSON vẫn là bad_gateway / timeout.
+        if ($res instanceof JsonResponse && in_array($res->getStatusCode(), [502, 504], true)) $res->setStatusCode(424);
         return $this->secure($res, $request);
     }
 

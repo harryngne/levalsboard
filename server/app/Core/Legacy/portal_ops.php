@@ -157,6 +157,7 @@ function opsTick(): array {
         if (function_exists('insAnomTick')) $done = array_merge($done, insAnomTick());   // 2.47: khách dùng bất thường (mỗi giờ)
         if (function_exists('insWeeklyTick')) $done = array_merge($done, insWeeklyTick());   // 2.48: báo cáo tuần qua Telegram
         if (function_exists('insMaintTick')) $done = array_merge($done, insMaintTick());   // 2.49: lịch bảo trì
+        if (function_exists('insFamilyTick')) $done = array_merge($done, insFamilyTick());   // 2.52: gói gia đình
         if ((int)gmdate('i') === 7) {   // dọn mỗi giờ
             $pdo->prepare('DELETE FROM px_node_metrics WHERE at < ?')->execute([gmdate('Y-m-d H:i', time() - 3 * 86400)]);
             $pdo->prepare('DELETE FROM px_node_events WHERE created_at < ?')->execute([gmdate('Y-m-d H:i:s', time() - 90 * 86400)]);
@@ -569,10 +570,19 @@ function opsAdminRoute(string $action): never {
     case 'admin_ops_node':
         session_write_close_compat(); $nid = (int)($_GET['id'] ?? 0); $h = opsHealth($nid);
         // 2.49: lịch bảo trì, băng thông đo được, FairShare, nhật ký truy cập
-        $x = db()->prepare('SELECT metrics' . (insCol('px_nodes', 'fair_share_mbps') ? ', fair_share_mbps, access_trail' : '') . ' FROM px_nodes WHERE id = ?'); $x->execute([$nid]); $r = $x->fetch() ?: [];
+        $x = db()->prepare('SELECT metrics' . (insCol('px_nodes', 'fair_share_mbps') ? ', fair_share_mbps, access_trail' : '') . (insCol('px_nodes', 'threat_block') ? ', threat_block' : '') . ' FROM px_nodes WHERE id = ?'); $x->execute([$nid]); $r = $x->fetch() ?: [];
         $mm = json_decode((string)($r['metrics'] ?? ''), true) ?: [];
         out($h + ['maint_sched' => array_values(array_filter(insMaintAll(), fn($m) => (int)$m['node_id'] === $nid)), 'bandwidth' => $mm['bandwidth'] ?? null,
+            'threat' => !empty($r['threat_block']) ? ($mm['threat'] ?? ['domains' => 0, 'blocked' => 0]) : null, 'quiet_hour' => $mm['quiet_hour'] ?? null, 'revs_on' => insRevOn(),   // 2.50
+            'cert' => $mm['cert'] ?? null, 'watchdog' => $mm['watchdog'] ?? null, 'device_swaps' => $mm['device_swaps'] ?? null,   // 2.52
+            'unlock_failover' => $mm['unlock_failover'] ?? null, 'peak' => $mm['peak'] ?? null, 'config_guard' => $mm['config_guard'] ?? null, 'ip_rep' => $mm['ip_rep'] ?? null,   // 2.51
             'fair_share_mbps' => (int)($r['fair_share_mbps'] ?? 0), 'access_trail' => !empty($r['access_trail']), 'diag_kinds' => INS_DIAG_KINDS]);
+    case 'admin_ops_node_revs':   // 2.50: lịch sử cấu hình node
+        session_write_close_compat(); out(insNodeRevs((int)($_GET['id'] ?? 0)));
+    case 'admin_ops_node_rev_preview':
+        session_write_close_compat(); out(insNodeRevPreview((int)($_GET['id'] ?? 0)));
+    case 'admin_ops_node_rev_restore':
+        requirePost(); out(insNodeRevRestore(int_in('id'), (string)$me['email']));
     case 'admin_ops_diag':   // 2.49: chẩn đoán từ xa
         requirePost(); $in = input(); out(insDiagStart((int)($in['node_id'] ?? 0), (string)($in['kind'] ?? ''), (string)($in['target'] ?? ''), (string)$me['email']));
     case 'admin_ops_diag_get':

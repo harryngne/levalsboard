@@ -10,15 +10,84 @@
  */
 
 function ptAiProviders(): array {
+    // 2.53: "models" = gợi ý có sẵn (id, nhãn) — admin chọn từ danh sách, hoặc bấm "Tải danh sách mới nhất" (ptAiListModels) để lấy trực tiếp từ nhà cung cấp
     return [
-        'openai' => ['name' => 'OpenAI (và dịch vụ tương thích)', 'model' => 'gpt-4.1-mini', 'base' => 'Địa chỉ API (mặc định https://api.openai.com/v1 — đổi sang DeepSeek, OpenRouter, Groq…)', 'secret' => null],
-        'anthropic' => ['name' => 'Anthropic (Claude)', 'model' => 'claude-sonnet-4-5', 'base' => null, 'secret' => null],
-        'google' => ['name' => 'Google AI (Gemini)', 'model' => 'gemini-2.5-flash', 'base' => null, 'secret' => null],
-        'cloudflare' => ['name' => 'Cloudflare Workers AI', 'model' => '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'base' => 'Account ID Cloudflare', 'secret' => null],
-        'huggingface' => ['name' => 'Hugging Face', 'model' => 'meta-llama/Llama-3.3-70B-Instruct', 'base' => null, 'secret' => null],
-        'bedrock' => ['name' => 'AWS Bedrock', 'model' => 'anthropic.claude-3-5-haiku-20241022-v1:0', 'base' => 'Region (vd us-east-1)', 'secret' => 'Secret access key'],
+        'openai' => ['name' => 'OpenAI (và dịch vụ tương thích)', 'model' => 'gpt-5.4-mini', 'base' => 'Địa chỉ API (mặc định https://api.openai.com/v1 — đổi sang DeepSeek, OpenRouter, Groq…)', 'secret' => null,
+            'models' => [['gpt-5.4-mini', 'GPT-5.4 mini — nhanh, rẻ'], ['gpt-5.4', 'GPT-5.4'], ['gpt-5.5', 'GPT-5.5 — mạnh nhất'], ['gpt-4.1-mini', 'GPT-4.1 mini (cũ)']]],
+        'anthropic' => ['name' => 'Anthropic (Claude)', 'model' => 'claude-haiku-5-5', 'base' => null, 'secret' => null,
+            'models' => [['claude-haiku-5-5', 'Claude Haiku 5.5 — nhanh, rẻ'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5 — cân bằng'], ['claude-opus-5-5', 'Claude Opus 5.5 — mạnh nhất']]],
+        'google' => ['name' => 'Google AI (Gemini)', 'model' => 'gemini-3.5-flash-lite', 'base' => null, 'secret' => null,
+            'models' => [['gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite — nhanh, rẻ'], ['gemini-3.1-flash-lite', 'Gemini 3.1 Flash-Lite'], ['gemini-3.5-flash', 'Gemini 3.5 Flash'], ['gemini-3.6-flash', 'Gemini 3.6 Flash'], ['gemini-3.7-flash', 'Gemini 3.7 Flash'], ['gemini-3.1-pro-preview', 'Gemini 3.1 Pro (preview)']]],
+        'cloudflare' => ['name' => 'Cloudflare Workers AI', 'model' => '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'base' => 'Account ID Cloudflare', 'secret' => null,
+            'models' => [['@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'Llama 3.3 70B (nhanh)'], ['@cf/zai-org/glm-4.7-flash', 'GLM-4.7 Flash — đa ngôn ngữ'], ['@cf/qwen/qwen3-30b-a3b-fp8', 'Qwen3 30B'], ['@cf/meta/llama-4-scout-17b-16e-instruct', 'Llama 4 Scout']]],
+        'huggingface' => ['name' => 'Hugging Face', 'model' => 'meta-llama/Llama-3.3-70B-Instruct', 'base' => null, 'secret' => null,
+            'models' => [['meta-llama/Llama-3.3-70B-Instruct', 'Llama 3.3 70B'], ['openai/gpt-oss-120b', 'gpt-oss 120B'], ['openai/gpt-oss-20b', 'gpt-oss 20B']]],
+        'bedrock' => ['name' => 'AWS Bedrock', 'model' => 'global.anthropic.claude-sonnet-5-5', 'base' => 'Region (vd us-east-1)', 'secret' => 'Secret access key',
+            'models' => [['global.anthropic.claude-sonnet-5-5', 'Claude Sonnet 5.5 (global)'], ['us.anthropic.claude-sonnet-5-5', 'Claude Sonnet 5.5 (us)'], ['global.anthropic.claude-opus-5-5', 'Claude Opus 5.5 (global)']]],
     ];
 }
+
+/** 2.53: lấy danh sách model chat trực tiếp từ nhà cung cấp (dùng khoá đã lưu) → [[id, nhãn]] */
+function ptAiListModels(): array {
+    if (!ptAiOn()) throw new RuntimeException('Chọn nhà cung cấp và lưu API key trước.');
+    $p = ptCfg('pt_ai_provider'); $key = ptCfg('pt_ai_key'); $base = trim(ptCfg('pt_ai_base'));
+    $skip = '/(embed|tts|whisper|dall-?e|image|audio|realtime|moderation|transcri|speech|vision-only|rerank|live|veo|imagen|lyria|omni|banana|search-preview|computer-use|codex|sora)/i';
+    $bad = function (array $r, string $who) { $j = $r[2]; $why = is_array($j) ? ($j['error']['message'] ?? $j['errors'][0]['message'] ?? $j['message'] ?? $j['Message'] ?? '') : '';
+        throw new RuntimeException($who . ' không trả danh sách model (HTTP ' . $r[0] . ($why !== '' ? '): ' . mb_substr((string)$why, 0, 200) : ')')); };
+    $out = [];
+    switch ($p) {
+        case 'openai': case 'huggingface':
+            $url = $p === 'huggingface' ? 'https://router.huggingface.co/v1/models' : rtrim($base ?: 'https://api.openai.com/v1', '/') . '/models';
+            if (!str_starts_with($url, 'https://')) throw new RuntimeException('Địa chỉ API phải dùng https://');
+            $r = ptHttp($url, 'GET', null, ['Authorization: Bearer ' . $key], 20);
+            if ($r[0] !== 200 || !is_array($r[2]['data'] ?? null)) $bad($r, $p === 'huggingface' ? 'Hugging Face' : 'OpenAI');
+            foreach ($r[2]['data'] as $m) { $id = (string)($m['id'] ?? ''); if ($id !== '') $out[] = [$id, $id, (int)($m['created'] ?? 0)]; }
+            break;
+        case 'anthropic':
+            $r = ptHttp('https://api.anthropic.com/v1/models?limit=100', 'GET', null, ['x-api-key: ' . $key, 'anthropic-version: 2023-06-01'], 20);
+            if ($r[0] !== 200 || !is_array($r[2]['data'] ?? null)) $bad($r, 'Anthropic');
+            foreach ($r[2]['data'] as $m) { $id = (string)($m['id'] ?? ''); if ($id !== '') $out[] = [$id, (string)($m['display_name'] ?? $id), (int)strtotime((string)($m['created_at'] ?? ''))]; }
+            break;
+        case 'google':
+            $r = ptHttp('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000', 'GET', null, ['x-goog-api-key: ' . $key], 20);
+            if ($r[0] !== 200 || !is_array($r[2]['models'] ?? null)) $bad($r, 'Google AI');
+            foreach ($r[2]['models'] as $m) {
+                if (!in_array('generateContent', (array)($m['supportedGenerationMethods'] ?? []), true)) continue;
+                $id = preg_replace('#^models/#', '', (string)($m['name'] ?? '')); if ($id === '' || !str_starts_with($id, 'gemini')) continue;
+                $out[] = [$id, (string)($m['displayName'] ?? $id), 0];
+            }
+            break;
+        case 'cloudflare':
+            if (!preg_match('/^[a-f0-9]{32}$/', $base)) throw new RuntimeException('Account ID Cloudflare không hợp lệ (32 ký tự hex).');
+            $r = ptHttp('https://api.cloudflare.com/client/v4/accounts/' . $base . '/ai/models/search?task=Text%20Generation&per_page=200', 'GET', null, ['Authorization: Bearer ' . $key], 20);
+            if ($r[0] !== 200 || !is_array($r[2]['result'] ?? null)) $bad($r, 'Cloudflare');
+            foreach ($r[2]['result'] as $m) { $id = (string)($m['name'] ?? ''); if (str_starts_with($id, '@')) $out[] = [$id, $id, 0]; }
+            break;
+        case 'bedrock':
+            $reg = $base ?: 'us-east-1'; if (!preg_match('/^[a-z]{2}(-[a-z]+)+-\d$/', $reg)) throw new RuntimeException('Region AWS không hợp lệ.');
+            foreach (["https://bedrock.$reg.amazonaws.com/inference-profiles?maxResults=1000", "https://bedrock.$reg.amazonaws.com/foundation-models?byOutputModality=TEXT"] as $i => $url) {
+                $r = ptHttp($url, 'GET', null, ptAwsSign('GET', $url, $reg, 'bedrock', '', $key, ptCfg('pt_ai_secret')), 20);
+                if ($r[0] !== 200) { if ($i === 0) continue; if (!$out) $bad($r, 'AWS Bedrock'); break; }
+                foreach ((array)($r[2]['inferenceProfileSummaries'] ?? []) as $m) { $id = (string)($m['inferenceProfileId'] ?? ''); if ($id !== '') $out[] = [$id, (string)($m['inferenceProfileName'] ?? $id), 1]; }
+                foreach ((array)($r[2]['modelSummaries'] ?? []) as $m) {
+                    if (!in_array('ON_DEMAND', (array)($m['inferenceTypesSupported'] ?? []), true)) continue;
+                    $id = (string)($m['modelId'] ?? ''); if ($id !== '') $out[] = [$id, (string)($m['modelName'] ?? $id), 0];
+                }
+            }
+            break;
+        default: throw new RuntimeException('Nhà cung cấp AI không hợp lệ.');
+    }
+    $seen = []; $res = [];
+    usort($out, fn($a, $b) => $b[2] <=> $a[2] ?: strcmp($a[0], $b[0]));   // mới nhất trước (nếu nhà cung cấp cho ngày tạo)
+    foreach ($out as [$id, $label]) {
+        if (isset($seen[$id]) || preg_match($skip, $id) || strlen($id) > 200) continue;
+        $seen[$id] = 1; $res[] = [$id, mb_substr($label, 0, 120)];
+        if (count($res) >= 300) break;
+    }
+    if (!$res) throw new RuntimeException('Nhà cung cấp không có model chat nào cho khoá này.');
+    return $res;
+}
+
 function ptAiOn(): bool {
     $p = ptCfg('pt_ai_provider'); $d = ptAiProviders()[$p] ?? null;
     if (!$d || ptCfg('pt_ai_key') === '') return false;
@@ -54,7 +123,7 @@ function ptAiChat(string $system, array $msgs, int $maxTokens = 1200): string {
         case 'openai': case 'huggingface':
             $url = $p === 'huggingface' ? 'https://router.huggingface.co/v1/chat/completions' : rtrim($base ?: 'https://api.openai.com/v1', '/') . '/chat/completions';
             if (!str_starts_with($url, 'https://')) throw new RuntimeException('Địa chỉ API phải dùng https://');
-            $r = ptHttp($url, 'POST', $J(['model' => $model, 'messages' => $oaiMsgs, 'max_completion_tokens' => $maxTokens]), ['Content-Type: application/json', 'Authorization: Bearer ' . $key], 60);
+            $r = ptHttp($url, 'POST', $J(['model' => $model, 'messages' => $oaiMsgs, 'max_completion_tokens' => $maxTokens + (preg_match('/^(o\d|gpt-5)/', $model) ? 8192 : 0)]), ['Content-Type: application/json', 'Authorization: Bearer ' . $key], 60);
             if ($r[0] === 400 && str_contains((string)$r[1], 'max_completion_tokens'))   // dịch vụ tương thích cũ chỉ biết max_tokens
                 $r = ptHttp($url, 'POST', $J(['model' => $model, 'messages' => $oaiMsgs, 'max_tokens' => $maxTokens]), ['Content-Type: application/json', 'Authorization: Bearer ' . $key], 60);
             $t = $r[2]['choices'][0]['message']['content'] ?? null; if ($r[0] !== 200 || !is_string($t)) $fail($r, $p === 'huggingface' ? 'Hugging Face' : 'OpenAI');
@@ -67,9 +136,15 @@ function ptAiChat(string $system, array $msgs, int $maxTokens = 1200): string {
         case 'google':
             if (!preg_match('/^[\w.\-]+$/', $model)) throw new RuntimeException('Tên model không hợp lệ.');
             $r = ptHttp('https://generativelanguage.googleapis.com/v1beta/models/' . $model . ':generateContent', 'POST', $J(['systemInstruction' => ['parts' => [['text' => $system]]],
-                'contents' => array_map(fn($x) => ['role' => $x['role'] === 'assistant' ? 'model' : 'user', 'parts' => [['text' => $x['content']]]], $m), 'generationConfig' => ['maxOutputTokens' => $maxTokens]]),
+                'contents' => array_map(fn($x) => ['role' => $x['role'] === 'assistant' ? 'model' : 'user', 'parts' => [['text' => $x['content']]]], $m), 'generationConfig' => ['maxOutputTokens' => $maxTokens + (preg_match('/^gemini-(2\.5|[3-9])/', $model) ? 8192 : 0)]]),
                 ['Content-Type: application/json', 'x-goog-api-key: ' . $key], 60);
-            $parts = $r[2]['candidates'][0]['content']['parts'] ?? null; if ($r[0] !== 200 || !is_array($parts)) $fail($r, 'Google AI');
+            $parts = $r[2]['candidates'][0]['content']['parts'] ?? null;
+            if ($r[0] === 200 && !is_array($parts)) {   // 2.52.2: 200 nhưng không có nội dung (bị chặn an toàn / hết token) → nói rõ lý do
+                $why = $r[2]['promptFeedback']['blockReason'] ?? $r[2]['candidates'][0]['finishReason'] ?? 'không có nội dung';
+                throw new RuntimeException('Google AI không trả nội dung (' . $why . ').');
+            }
+            if ($r[0] !== 200 || !is_array($parts)) $fail($r, 'Google AI');
+            $parts = array_filter($parts, fn($x) => empty($x['thought']));   // bỏ phần suy nghĩ nếu có
             return trim(implode('', array_map(fn($x) => (string)($x['text'] ?? ''), $parts)));
         case 'cloudflare':
             if (!preg_match('/^[a-f0-9]{32}$/', $base)) throw new RuntimeException('Account ID Cloudflare không hợp lệ (32 ký tự hex).');
@@ -125,6 +200,7 @@ function ptAiTicketDraft(int $id): string {
             . "\n- Lưu lượng: đã dùng " . round($used / 1073741824, 2) . ' GB' . ($tot ? ' / ' . round($tot / 1073741824, 2) . ' GB' : ' (không giới hạn)')
             . "\n- Hết hạn: " . (!empty($st['expired_at']) ? gmdate('Y-m-d', strtotime($st['expired_at'])) : 'không hạn') . "\n- Tài khoản: " . ($a['status'] ?? 'active');
     }
+    if (isset($a) && $a && function_exists('insTicketDiag')) $ctx .= insTicketDiag($a);   // 2.51: chẩn đoán tài khoản + máy chủ lúc này
     $docs = ptAiDocs($all);
     if ($docs) { $ctx .= "\n\nTài liệu hướng dẫn của dịch vụ (ưu tiên dựa vào đây):"; foreach ($docs as $d) $ctx .= "\n### " . $d['title'] . "\n" . mb_substr($d['body'], 0, 1800); }
     $sys = ptAiSystem("Nhiệm vụ: viết câu trả lời tiếp theo cho ticket hỗ trợ, thay mặt nhân viên.\n"
@@ -156,6 +232,8 @@ function ptAiAction(string $action): never {
             case 'admin_pt_ai_doc':
                 $title = trim(lstr('title', 160)); if ($title === '') fail('Nhập tiêu đề trước.');
                 out(['text' => ptAiDoc($title, trim(mb_substr((string)(input()['notes'] ?? ''), 0, 4000)), lstr('lang', 4))]);
+            case 'admin_pt_ai_models':   // 2.53
+                out(['models' => ptAiListModels(), 'provider' => ptCfg('pt_ai_provider')]);
             case 'admin_pt_ai_test':
                 $t0 = microtime(true);
                 $r = ptAiChat('Trả lời đúng một câu ngắn.', [['role' => 'user', 'content' => 'Chào bạn! Bạn là mô hình nào? Trả lời bằng tiếng Việt.']], 120);

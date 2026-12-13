@@ -33,10 +33,12 @@ function ptStatusOut(): array {
             $h = $hist[(int)$root['id']] ?? []; $up = 0; $tot = 0; $bars = [];
             foreach ($slots as $sl) { [$a, $b] = $h[$sl] ?? [0, 0]; $up += $a; $tot += $b; $bars[] = $b ? round($a / $b, 2) : null; }
             $out[] = ['name' => $n['name'], 'country' => strtoupper((string)($n['country'] ?? '')), 'type' => $n['type'], 'online' => $online,
-                'uptime' => $tot ? round($up / $tot * 100, 2) : null, 'bars' => $bars, 'since' => $root['last_check_at'] ? iso($root['last_check_at']) : null];
+                'uptime' => $tot ? round($up / $tot * 100, 2) : null, 'bars' => $bars, 'since' => $root['last_check_at'] ? iso($root['last_check_at']) : null,
+                'maintenance' => function_exists('opsMaintSet') && isset(opsMaintSet()[(int)$root['id']]),   // 2.50
+                'unlock' => function_exists('insStatusUnlock') && ptCfg('pt_status_unlock') !== '0' ? insStatusUnlock($root) : []];
             if ($online) $upN++;
         }
-        return ['nodes' => $out, 'up' => $upN, 'total' => count($out), 'at' => iso(lnow()), 'title' => ptTitle()];
+        return ['nodes' => $out, 'up' => $upN, 'total' => count($out), 'at' => iso(lnow()), 'title' => ptTitle()] + (function_exists('insStatusExtra') ? insStatusExtra($all) : []);
     });
 }
 

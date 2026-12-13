@@ -13,6 +13,7 @@ const MIND_KINDS = [
     'smtp' => ['Gửi thư rác (SMTP cổng 25)', 24, 'hour'],
     'torrent' => ['BitTorrent', 1, 'hour'],
     'sharing' => ['Chia sẻ tài khoản (nhiều IP)', 1, 'hour'],
+    'share_net' => ['Chia sẻ tài khoản (nhiều mạng cùng lúc)', 1, 'hour'],   // 2.50: ShareGuard (levals-node ≥ 0.60)
 ];
 /** Hành động AI an toàn: tự chạy khi AI tự phân tích (không cần duyệt) */
 const MIND_SAFE_ACTIONS = ['node_flush_dns', 'node_reprobe', 'node_sync', 'notify_admin'];
@@ -117,7 +118,10 @@ function opsMindIn(array $node, $abuse): int {
         $detail = mb_substr((string)($f['detail'] ?? ''), 0, 200);
         $s = db()->prepare('SELECT a.id, a.email, a.status, a.susp_since, x.name FROM px_users x LEFT JOIN pt_accounts a ON a.px_user_id = x.id WHERE x.id = ? LIMIT 1'); $s->execute([$uid]); $u = $s->fetch() ?: [];
         $who = $u['email'] ?? ($u['name'] ?? "#$uid");
+        $ips = array_values(array_filter(array_map('strval', array_slice((array)($f['ips'] ?? []), 0, 8)), fn($ip) => filter_var($ip, FILTER_VALIDATE_IP)));
+        if ($ips) $detail .= ' · IP: ' . implode(', ', array_slice($ips, 0, 4));
         if (function_exists('opsEvent')) opsEvent((int)$node['id'], 'abuse', 'warn', "Lạm dụng · {$who}: " . MIND_KINDS[$kind][0] . " — $detail");
+        if ($ips && in_array($kind, ['sharing', 'share_net'], true) && function_exists('insShareGeo')) insShareGeo($node, $uid, (string)$who, $ips);   // 2.50: tra quốc gia, báo khi nhiều nước
         $n++;
         $kc = $cfg['kinds'][$kind];
         if (!$cfg['abuse_on'] || !$kc['suggest'] || empty($u['id']) || !empty($u['susp_since']) || ($u['status'] ?? '') !== 'active') continue;
