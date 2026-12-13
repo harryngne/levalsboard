@@ -58,7 +58,7 @@ const PT_SETTINGS = [
     'pt_inv_company' => '', 'pt_inv_address' => '', 'pt_inv_tax_id' => '', 'pt_inv_email' => '', 'pt_inv_tax' => '0', 'pt_inv_note' => '',   // 2.52: hoá đơn
     'pt_ref_on' => '0', 'pt_ref_days' => '7', 'pt_ref_gb' => '0', 'pt_tg_renew' => '1', 'pt_ai_ticket_auto' => '1',   // 2.51
     'pt_status_unlock' => '1', 'pt_trial_on' => '0', 'pt_trial_plan' => '', 'pt_trial_hours' => '24', 'pt_trial_gb' => '2', 'pt_trial_ip_max' => '1',   // 2.50
-    'pt_levels_on' => '1', 'pt_tiers' => '', 'pt_checkin_on' => '1', 'pt_checkin_mb' => '100,150,200,250,300,400,1024',
+    'pt_levels_on' => '1', 'pt_tiers' => '', 'pt_checkin_on' => '1', 'pt_checkin_mb' => '100,150,200,250,300,400,1024', 'pt_checkin_coins' => '', 'pt_coin_value' => '',
     'pt_hook_allow' => '',
     // 2.5.0: đăng nhập OAuth (portal_oauth.php) — bật/tắt, Client ID, Client Secret từng nhà cung cấp; GitLab tự host: đổi pt_oa_gitlab_url
     'pt_oa_facebook_on' => '0', 'pt_oa_facebook_id' => '', 'pt_oa_facebook_secret' => '', 'pt_oa_twitter_on' => '0', 'pt_oa_twitter_id' => '', 'pt_oa_twitter_secret' => '', 'pt_oa_linkedin_on' => '0', 'pt_oa_linkedin_id' => '', 'pt_oa_linkedin_secret' => '', 'pt_oa_github_on' => '0', 'pt_oa_github_id' => '', 'pt_oa_github_secret' => '', 'pt_oa_gitlab_on' => '0', 'pt_oa_gitlab_id' => '', 'pt_oa_gitlab_secret' => '', 'pt_oa_bitbucket_on' => '0', 'pt_oa_bitbucket_id' => '', 'pt_oa_bitbucket_secret' => '', 'pt_oa_slack_on' => '0', 'pt_oa_slack_id' => '', 'pt_oa_slack_secret' => '', 'pt_oa_gitlab_url' => 'https://gitlab.com',
@@ -1581,7 +1581,8 @@ function portalRoute(string $action): void {
     case 'pt_billing':
         $a = ptRequire(); requirePost(); out(['ok' => true, 'billing' => insBillingSave($a, input())]);
     case 'pt_ai_chat':   // 2.54: chat AI
-        $a = ptRequire(); requirePost(); ptRate('aic:' . $a['id'], 8); $in = input(); out(auChat($a, is_array($in['history'] ?? null) ? $in['history'] : [], (string)($in['message'] ?? '')));
+        $a = ptRequire(); requirePost(); ptRate('aic:' . $a['id'], 8); $in = input();
+        try { out(auChat($a, is_array($in['history'] ?? null) ? $in['history'] : [], (string)($in['message'] ?? ''))); } catch (RuntimeException $e) { fail($e->getMessage(), 424); }
     case 'pt_ai_chat_handoff':
         $a = ptRequire(); requirePost(); ptRate('aich:' . $a['id'], 3); $in = input(); out(auChatHandoff($a, is_array($in['history'] ?? null) ? $in['history'] : [], (string)($in['subject'] ?? '')));
     case 'pt_family':   // 2.52: gói gia đình
@@ -1774,7 +1775,9 @@ function portalRoute(string $action): void {
 
     case 'pt_plans':
         $a = ptRequire(); session_write_close_compat();
-        out(['plans' => array_map(fn($p) => array_diff_key($p, ['group_id' => 1, 'capacity' => 1, 'used' => 1, 'raw_prices' => 1]), ptPlans()), 'state' => ptState($a), 'balance' => (int)$a['balance']]);
+        $coinOn = function_exists('ptCheckinOn') && ptCheckinOn();   // 2.56: giá đổi bằng xu điểm danh
+        out(['plans' => array_map(fn($p) => array_diff_key($p, ['group_id' => 1, 'capacity' => 1, 'used' => 1, 'raw_prices' => 1]) + ($coinOn ? ['coin_prices' => array_filter(array_combine(array_keys(PT_PERIODS), array_map(fn($k) => ptCoinCost($p, $k), array_keys(PT_PERIODS))), fn($v) => $v !== null)] : []), ptPlans()),
+            'state' => ptState($a), 'balance' => (int)$a['balance'], 'coins' => $coinOn ? (int)($a['coins'] ?? 0) : null]);
 
     case 'pt_quote':
         $a = ptRequire(); session_write_close_compat();
@@ -1782,6 +1785,10 @@ function portalRoute(string $action): void {
         $qCur = mb_substr(trim((string)($_GET['currency'] ?? $_SERVER['HTTP_X_CURRENCY'] ?? '')), 0, 8) ?: null;
         out(ptQuote($a, $p, (string)($_GET['period'] ?? ''), mb_substr(trim((string)($_GET['coupon'] ?? '')), 0, 40), false, (int)($_GET['qty'] ?? 1), null, $qCur));
 
+    case 'pt_buy_coins':   // 2.56: đổi xu điểm danh lấy gói
+        $a = ptRequire(); requirePost(); ptRate('buy:' . $a['id'], 10);
+        $o = ptBuyCoins($a, int_in('plan_id'), (string)(input()['period'] ?? ''));
+        out(['ok' => true, 'order' => $o, 'account' => ptAccOut(ptAcc((int)$a['id'])), 'state' => ptState(ptAcc((int)$a['id']))]);
     case 'pt_buy':
         $a = ptRequire(); requirePost(); ptRate('buy:' . $a['id'], 10);
         $bCur = mb_substr(trim((string)(input()['currency'] ?? $_SERVER['HTTP_X_CURRENCY'] ?? '')), 0, 8) ?: null;
@@ -2249,6 +2256,8 @@ function portalAdminRoute(string $action): void {
             $v = trim(mb_substr((string)(is_bool($v) ? ($v ? '1' : '0') : $v), 0, ((str_starts_with($k, 'pt_legal_') && $k !== 'pt_legal_email') || in_array($k, ['pt_landing_cfg', 'pt_portal_ui'], true) ? 30000 : ($k === 'pt_tos' || $k === 'pt_manual_note' || $k === 'pt_exit_ips' || str_starts_with($k, 'pt_tpl_') || str_starts_with($k, 'pt_tg_start_') || $k === 'pt_tg_help' || $k === 'pt_tiers' || $k === 'pt_ai_prompt' || $k === 'pt_jp_privkey' || $k === 'pt_jp_pubkey' ? 5000 : 500))));
             if (in_array($k, PT_SECRETS, true) && $v === '••••••') continue;
             if ($k === 'pt_tiers' && $v !== '') { $j = json_decode($v, true); if (!is_array($j) || !$j) fail('Danh sách cấp độ không hợp lệ.'); }
+            if ($k === 'pt_checkin_coins' && $v !== '' && !preg_match('/^\s*\d+(\s*[,; ]\s*\d+){0,13}\s*$/', $v)) fail('Xu điểm danh: nhập các số xu cách nhau bằng dấu phẩy, vd 1,1,1,1,2,2,3.');
+            if ($k === 'pt_coin_value' && $v !== '' && !ctype_digit($v)) fail('Giá trị 1 xu: số nguyên dương (đơn vị nhỏ nhất của tiền tệ), hoặc để trống.');
             if ($k === 'pt_checkin_mb' && $v !== '' && !preg_match('/^\s*\d+(\s*[,; ]\s*\d+){0,13}\s*$/', $v)) fail('Thưởng điểm danh: nhập các số MB cách nhau bằng dấu phẩy, vd 100,150,200,250,300,400,1024.');
             if ($k === 'pt_path') { $v = strtolower(trim($v, '/ ')); if ($e = ptPathError($v)) fail($e); }
             if ($k === 'pt_host') { $v = strtolower(preg_replace('#^https?://|/.*$#', '', $v)); if ($v !== '' && !preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/', $v)) fail('Tên miền không hợp lệ.'); }

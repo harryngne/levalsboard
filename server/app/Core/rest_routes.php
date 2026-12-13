@@ -49,6 +49,12 @@ return [
     'admin_ops_enroll_new'      => ['POST',   '/admin/ops/enroll'],
     'admin_ops_abuse_clear'     => ['POST',   '/admin/ops/abuse/clear'],
     'admin_ops_evade'           => ['POST',   '/admin/ops/evade'],
+    // 2.56: levals-node 0.64, dự báo dung lượng, báo cáo tuần AI, link cá nhân hoá
+    'admin_ops_sni'             => ['POST',   '/admin/ops/sni'],
+    'admin_ops_forecast'        => ['GET',    '/admin/ops/forecast'],
+    'admin_ops_ai_weekly'       => ['GET',    '/admin/ops/weekly'],
+    'admin_ops_ai_weekly_run'   => ['POST',   '/admin/ops/weekly/run'],
+    'admin_ops_ai_auto_save'    => ['POST',   '/admin/ops/auto/settings'],
     'admin_pt_autocx'           => ['GET',    '/admin/portal/autocx'],
     'admin_pt_autocx_save'      => ['POST',   '/admin/portal/autocx/settings'],
     'admin_pt_autocx_rescore'   => ['POST',   '/admin/portal/autocx/rescore'],
@@ -215,6 +221,7 @@ return [
     'pt_asset'                  => ['GET',    '/portal/asset'],
     'pt_bg'                     => ['GET',    '/portal/background'],
     'pt_buy'                    => ['POST',   '/portal/plans/buy'],
+    'pt_buy_coins'              => ['POST',   '/portal/plans/buy-coins'],   // 2.56
     'pt_comm_transfer'          => ['POST',   '/portal/invite/transfer'],
     'pt_dash'                   => ['GET',    '/portal/dashboard'],
     'pt_delete'                 => ['POST',   '/portal/account/delete'],

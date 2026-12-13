@@ -56,7 +56,7 @@ function ptCheckinRemind(): array {
     $q->execute([lnow(), $today]);
     foreach ($q->fetchAll() as $a) {
         try { $st = ptCheckinState($a); if ($st['done'] || $st['blocked']) continue;
-            ptTg($a['tg_id'], "🎁 Bạn chưa điểm danh hôm nay\nĐiểm danh để nhận " . ($st['next_mb'] >= 1024 ? round($st['next_mb'] / 1024, 1) . ' GB' : $st['next_mb'] . ' MB') . ($st['streak'] ? ' — giữ chuỗi ' . $st['streak'] . ' ngày' : '') . ".\n" . ptUrl('home')); $n++;
+            ptTg($a['tg_id'], "🎁 Bạn chưa điểm danh hôm nay\nĐiểm danh để nhận " . $st['next_mb'] . ' xu (bạn đang có ' . (int)($st['coins'] ?? 0) . ' xu)' . ($st['streak'] ? ' — giữ chuỗi ' . $st['streak'] . ' ngày' : '') . ".\n" . ptUrl('home')); $n++;
         } catch (Throwable $e) {}
     }
     return $n ? ['pt_ck_remind:' . $n] : [];

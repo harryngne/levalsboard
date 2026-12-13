@@ -396,7 +396,10 @@ function ptH(string $s): string { return htmlspecialchars($s, ENT_QUOTES | ENT_H
 
 function ptTgBot(array $j): void {
     if (isset($j['chat_join_request']) && is_array($j['chat_join_request'])) { ptTgJoin($j['chat_join_request']); return; }
-    if (isset($j['callback_query']) && is_array($j['callback_query'])) { if (function_exists('insTgCallback')) insTgCallback($j['callback_query']); return; }   // 2.51: nút gia hạn
+    if (isset($j['callback_query']) && is_array($j['callback_query'])) {
+        if (($j['callback_query']['data'] ?? '') === 'aih' && function_exists('auTgCallback')) { auTgCallback($j['callback_query']); return; }   // 2.56: chuyển chat AI cho nhân viên
+        if (function_exists('insTgCallback')) insTgCallback($j['callback_query']); return;   // 2.51: nút gia hạn
+    }
     $msg = $j['message'] ?? null; if (!is_array($msg) || !isset($msg['text'])) return;
     $chat = (string)($msg['chat']['id'] ?? ''); if ($chat === '') return;
     $private = ($msg['chat']['type'] ?? '') === 'private';
@@ -469,6 +472,7 @@ function ptTgBot(array $j): void {
     case '/help':
         $say(ptTgText('pt_tg_help')); return;
     }
+    if ($private && $a && !str_starts_with($text, '/') && function_exists('auTgAi') && auTgAi($a, $chat, $text)) return;   // 2.56: AI trả lời khách đã liên kết
     if ($private && ptCfg('pt_tg_auto_reply') !== '0') $say(ptTgText('pt_tg_help'));   // lệnh lạ (như Xboard: chỉ chat riêng)
 }
 function ptTgName(array $msg): string { return mb_substr(trim(($msg['from']['first_name'] ?? '') . ' ' . ($msg['from']['last_name'] ?? '')), 0, 64) ?: (string)($msg['from']['username'] ?? ''); }

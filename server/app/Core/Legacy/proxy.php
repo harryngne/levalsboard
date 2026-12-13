@@ -882,7 +882,9 @@ function pxNodeConfig(array $node): array {
     if ((int)($node['fair_share_mbps'] ?? 0) !== 0) $r['fair_share_mbps'] = (int)$node['fair_share_mbps'];
     if (!empty($node['access_trail'])) $r['access_trail'] = true;
     // 2.51: mở khoá dự phòng + giờ cao điểm (levals-node ≥ 0.61)
-    if (($fo = array_values(array_filter(array_map('trim', explode(',', (string)($node['unlock_fo_outs'] ?? ''))), 'strlen'))) !== []) $r['unlock_failover_outs'] = $fo;
+    $foRaw = trim((string)($node['unlock_fo_outs'] ?? ''));
+    if ($foRaw === '*' && function_exists('auAutoOuts')) $foRaw = implode(',', auAutoOuts($node, $r, false));   // 2.56: tự động = mọi outbound của node, khoẻ trước
+    if (($fo = array_values(array_filter(array_map('trim', explode(',', $foRaw)), 'strlen'))) !== []) $r['unlock_failover_outs'] = $fo;
     if (trim((string)($node['peak_hours'] ?? '')) !== '' && (int)($node['peak_cap_mbps'] ?? 0) > 0) { $r['peak_hours'] = (string)$node['peak_hours']; $r['peak_heavy_mbps'] = (int)$node['peak_heavy_mbps']; $r['peak_cap_mbps'] = (int)$node['peak_cap_mbps']; }
     if (!empty($node['device_swap'])) $r['device_swap'] = true;   // 2.52: nhường chỗ thiết bị (levals-node ≥ 0.62)
     if (function_exists('auNodeConfig')) auNodeConfig($node, $r);   // 2.54: AbuseGuard, AutoTune, né chặn (levals-node ≥ 0.63)
@@ -1529,6 +1531,7 @@ function pxSmartOrder(array $servers, ?array $u = null): array {
     $deadSec = max(60, (int)setting('px_sub_dead_sec', '600'));
     $now = time();
     $cc = function_exists('ptVisitorCountry') ? (string)(ptVisitorCountry() ?? '') : '';
+    $aff = function_exists('auSubAffinity') ? auSubAffinity($u, clientIp()) : [];   // 2.56: link cá nhân hoá
     $scored = [];
     foreach ($servers as $i => $n) {
         $lc = $n['__last_check'] ?? null;
@@ -1543,6 +1546,7 @@ function pxSmartOrder(array $servers, ?array $u = null): array {
             'cpu' => (float)($n['__cpu'] ?? 0),
             'sort' => (int)($n['sort'] ?? 0),
             'q' => $n['__q'] ?? null,
+            'aff' => (int)round(4 * ($aff[(int)$n['id']] ?? $aff[(int)($n['parent_id'] ?? 0)] ?? 0)),   // 0..4: khách / người cùng dải mạng hay dùng node này
         ];
     }
     // 2.48: xếp theo chất lượng (LatencyWatch) — gom theo bậc 50 ms để chênh lệch nhỏ không lấn thứ tự theo tải; node chưa có số liệu lấy mức giữa
@@ -1554,9 +1558,9 @@ function pxSmartOrder(array $servers, ?array $u = null): array {
         $scored = array_values(array_filter($scored, fn($x) => $x['alive'] || $x['known'] === 0));
     }
     usort($scored, fn($a, $b) =>
-        [$b['alive'], $b['known'], $b['same'], $a['qb'], $a['load'], $a['cpu'], $a['sort'], $a['i']]
+        [$b['alive'], $b['known'], $b['aff'], $b['same'], $a['qb'], $a['load'], $a['cpu'], $a['sort'], $a['i']]
         <=>
-        [$a['alive'], $a['known'], $a['same'], $b['qb'], $b['load'], $b['cpu'], $b['sort'], $b['i']]
+        [$a['alive'], $a['known'], $a['aff'], $a['same'], $b['qb'], $b['load'], $b['cpu'], $b['sort'], $b['i']]
     );
     return array_map(function ($x) { $n = $x['n']; unset($n['__last_check'], $n['__load'], $n['__cpu']); return $n; }, $scored);
 }
@@ -2594,13 +2598,20 @@ function proxyRoute(string $action): void {
             $ph = []; foreach (preg_split('/[\s,;]+/', (string)$in['peak_hours']) as $rg) { if ($rg === '') continue; if (!preg_match('/^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/', $rg)) fail('Giờ cao điểm dạng HH:MM-HH:MM (vd 19:00-23:00).'); $ph[] = $rg; }
             $heavy = max(0, min(10000, (int)($in['peak_heavy_mbps'] ?? 0))); $cap = max(0, min(10000, (int)($in['peak_cap_mbps'] ?? 0)));
             if ($ph && (!$heavy || !$cap || $cap >= $heavy)) fail('Giờ cao điểm: nhập ngưỡng tải nặng và mức hạ (mức hạ phải nhỏ hơn ngưỡng).');
-            $fo = array_slice(array_values(array_unique(array_filter(array_map('trim', preg_split('/[\s,]+/', (string)($in['unlock_fo_outs'] ?? ''))), fn($x) => preg_match('/^[A-Za-z0-9_.\-]{1,64}$/', $x)))), 0, 6);
+            $fo = trim((string)($in['unlock_fo_outs'] ?? '')) === '*' ? ['*'] : array_slice(array_values(array_unique(array_filter(array_map('trim', preg_split('/[\s,]+/', (string)($in['unlock_fo_outs'] ?? ''))), fn($x) => preg_match('/^[A-Za-z0-9_.\-]{1,64}$/', $x)))), 0, 6);   // 2.56: '*' = tự động
             db()->prepare('UPDATE px_nodes SET peak_hours = ?, peak_heavy_mbps = ?, peak_cap_mbps = ?, unlock_fo_outs = ? WHERE id = ?')->execute([$parent ? null : (implode(',', array_slice($ph, 0, 8)) ?: null), $heavy, $cap, $parent || !$fo ? null : implode(',', $fo), $id]);
         }
         if (array_key_exists('auto_evade', $in) && function_exists('insCol') && insCol('px_nodes', 'auto_evade')) {   // 2.54: levals-node 0.63
-            $ep = []; foreach (preg_split('/[\s,]+/', (string)($in['evade_ports'] ?? '')) as $x) { if ($x === '') continue; if (!preg_match('/^\d{1,5}(-\d{1,5})?$/', $x)) fail('Cổng dự phòng: số hoặc khoảng, vd 443, 8443, 2053-2096.'); $ep[] = $x; }
+            $ep = []; foreach (preg_split('/[\s,]+/', (string)($in['evade_ports'] ?? '')) as $x) { if ($x === '') continue; if (strtolower($x) === 'auto') { $ep = ['auto']; break; } if (!preg_match('/^\d{1,5}(-\d{1,5})?$/', $x)) fail('Cổng dự phòng: số hoặc khoảng, vd 443, 8443, 2053-2096.'); $ep[] = $x; }
             db()->prepare('UPDATE px_nodes SET abuse_guard = ?, abuse_minutes = ?, auto_tune = ?, auto_evade = ?, evade_ports = ? WHERE id = ?')->execute([
                 !empty($in['abuse_guard']) && !$parent ? 1 : 0, max(5, min(1440, (int)($in['abuse_minutes'] ?? 30) ?: 30)), !empty($in['auto_tune']) && !$parent ? 1 : 0, !empty($in['auto_evade']) && !$parent ? 1 : 0, $parent || !$ep ? null : implode(',', array_slice($ep, 0, 20)), $id]);
+        }
+        if (array_key_exists('smart_qos', $in) && function_exists('insCol') && insCol('px_nodes', 'smart_qos')) {   // 2.56: levals-node 0.64
+            $so = trim((string)($in['smart_outs'] ?? ''));
+            $so = $so === '*' ? '*' : implode(',', array_slice(array_values(array_unique(array_filter(array_map('trim', preg_split('/[\s,]+/', $so)), fn($x) => preg_match('/^[A-Za-z0-9_.\-]{1,64}$/', $x)))), 0, 8));
+            $em = in_array($in['evade_mode'] ?? '', ['block', 'hop'], true) ? $in['evade_mode'] : 'block';
+            db()->prepare('UPDATE px_nodes SET smart_outs = ?, smart_qos = ?, sni_check = ?, evade_mode = ?, hop_hours = ? WHERE id = ?')->execute([
+                $parent || $so === '' ? null : $so, !empty($in['smart_qos']) && !$parent ? 1 : 0, !empty($in['sni_check']) && !$parent ? 1 : 0, $em, max(1, min(168, (int)($in['hop_hours'] ?? 24) ?: 24)), $id]);
         }
         if (array_key_exists('device_swap', $in) && function_exists('insCol') && insCol('px_nodes', 'device_swap'))   // 2.52
             db()->prepare('UPDATE px_nodes SET device_swap = ? WHERE id = ?')->execute([!empty($in['device_swap']) && !$parent ? 1 : 0, $id]);

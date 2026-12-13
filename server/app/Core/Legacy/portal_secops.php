@@ -318,18 +318,30 @@ function secAdminRoute(string $action): never {
         $since = gmdate('Y-m-d H:i:s', time() - 7 * 86400);
         $top = $pdo->prepare('SELECT l.user_id, x.name, a.email, x.enabled, COUNT(*) AS n FROM px_audit_logs l LEFT JOIN px_users x ON x.id = l.user_id LEFT JOIN pt_accounts a ON a.px_user_id = l.user_id WHERE l.created_at >= ? GROUP BY l.user_id, x.name, a.email, x.enabled ORDER BY n DESC LIMIT 10');
         $top->execute([$since]);
-        out(['rules' => array_map('secAuditRuleOut', $pdo->query('SELECT * FROM px_audit_rules ORDER BY id DESC')->fetchAll()), 'cfg' => secAuditCfg(),
+        // 2.55: trạng thái nhận diện lưu lượng (sniffing) — luật tên miền / giao thức phụ thuộc vào đây
+        $sniffOff = [];
+        foreach ($pdo->query('SELECT name, protocol_settings FROM px_nodes WHERE parent_id IS NULL AND disabled = 0')->fetchAll() as $nr) {
+            $sm = (string)((json_decode((string)$nr['protocol_settings'], true) ?: [])['sniffing_mode'] ?? 'auto');
+            if ($sm === 'off' || (!in_array($sm, ['on', 'route_only'], true) && !pxSniffing())) $sniffOff[] = $nr['name'];
+        }
+        out(['sniff' => ['global' => pxSniffing(), 'off_nodes' => array_slice($sniffOff, 0, 30), 'block_quic' => pxBlockQuic()],
+            'rules' => array_map('secAuditRuleOut', $pdo->query('SELECT * FROM px_audit_rules ORDER BY id DESC')->fetchAll()), 'cfg' => secAuditCfg(),
             'logs' => array_map(fn($r) => ['id' => (int)$r['id'], 'user_id' => (int)$r['user_id'], 'user' => $r['email'] ?: ($r['uname'] ?? ('#' . $r['user_id'])), 'node' => $r['nname'] ?? ('#' . $r['node_id']),
                 'rule' => $r['rname'] ?? ('#' . $r['rule_id']), 'rule_id' => (int)$r['rule_id'], 'target' => $r['target'], 'ip' => $r['ip'], 'blocked' => (bool)$r['blocked'], 'at' => iso($r['created_at'])], $s->fetchAll()),
             'top' => array_map(fn($r) => ['user_id' => (int)$r['user_id'], 'user' => $r['email'] ?: ($r['name'] ?? ('#' . $r['user_id'])), 'enabled' => (bool)$r['enabled'], 'n' => (int)$r['n']], $top->fetchAll())]);
     case 'admin_sec_audit_rule_save':
         requirePost(); $in = input();
-        $kind = in_array($in['kind'] ?? '', ['domain', 'keyword', 'regex'], true) ? (string)$in['kind'] : 'domain';
+        $kind = in_array($in['kind'] ?? '', ['domain', 'keyword', 'regex', 'ip', 'protocol'], true) ? (string)$in['kind'] : 'domain';   // 2.55: + IP / dải IP, giao thức (levals-node ≥ 0.54)
         $pat = trim(mb_substr((string)($in['pattern'] ?? ''), 0, 500));
         if ($pat === '') fail('Nhập mẫu cần chặn.');
         if ($kind === 'domain') { $pat = strtolower(trim(preg_replace('#^[a-z]+://#i', '', $pat), '/.* ')); if (!preg_match('/^[a-z0-9.-]+$/', $pat)) fail('Tên miền không hợp lệ (vd: example.com — tự khớp cả tên miền con).'); }
         if ($kind === 'keyword') $pat = strtolower($pat);
         if ($kind === 'regex' && @preg_match('~' . str_replace('~', '\~', $pat) . '~i', '') === false) fail('Biểu thức chính quy không hợp lệ.');
+        // 2.55: node dùng regex của Rust — không có nhìn trước / nhìn sau, tham chiếu ngược, nhóm nguyên tử (luật như vậy bị node bỏ qua)
+        if ($kind === 'regex' && preg_match('/\(\?(?:[=!>]|<[=!])|\\\\[1-9]|\\\\k<|[*+?}]\+/', $pat)) fail('Node không hỗ trợ nhìn trước / nhìn sau (?= (?! (?<=, tham chiếu ngược \\1 hay nhóm nguyên tử (?> — viết lại biểu thức không dùng các cú pháp này.');
+        if ($kind === 'ip') { $pat = trim($pat); [$ip, $bits] = array_pad(explode('/', $pat, 2), 2, null); $v6 = str_contains((string)$ip, ':');
+            if (!filter_var($ip, FILTER_VALIDATE_IP) || ($bits !== null && (!ctype_digit($bits) || (int)$bits > ($v6 ? 128 : 32)))) fail('IP hoặc dải IP không hợp lệ (vd: 203.0.113.5 hoặc 10.0.0.0/8).'); }
+        if ($kind === 'protocol') { $pat = strtolower(trim($pat)); if (!in_array($pat, ['bittorrent', 'tls', 'http', 'quic'], true)) fail('Giao thức: bittorrent, tls, http hoặc quic (quic cần levals-node ≥ 0.64).'); }
         $nodes = array_values(array_unique(array_filter(array_map('intval', is_array($in['node_ids'] ?? null) ? $in['node_ids'] : (preg_split('/[\s,]+/', (string)($in['node_ids'] ?? '')) ?: [])))));
         $vals = [lstr('name', 80) ?: $pat, $kind, $pat, ($in['action'] ?? '') === 'log' ? 'log' : 'block', $nodes ? json_encode($nodes) : null, empty($in['enabled']) && array_key_exists('enabled', $in) ? 0 : 1];
         if ($id = int_in('id')) $pdo->prepare('UPDATE px_audit_rules SET name = ?, kind = ?, pattern = ?, action = ?, node_ids = ?, enabled = ? WHERE id = ?')->execute([...$vals, $id]);

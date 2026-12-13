@@ -12,13 +12,18 @@
 const AU_DEF = [
     'autopilot' => ['on' => false, 'level' => 'safe', 'max_hour' => 6, 'sweep_min' => 30, 'quiet' => ''],
     'tickets' => ['autosend' => false, 'min_conf' => 85, 'max_per_ticket' => 2],
-    'chat' => ['on' => false, 'per_hour' => 20],
+    'chat' => ['on' => false, 'per_hour' => 20, 'tg' => false],
+    'sub' => ['personal' => false],   // 2.56: link đăng ký cá nhân hoá
+    'weekly' => ['ai' => true],   // 2.56: báo cáo tuần có nhận định AI
+    'forecast' => ['alert_days' => 14],   // 2.56: dự báo dung lượng
     'cloud' => ['on' => false, 'provider' => 'vultr', 'token' => '', 'region' => '', 'plan' => '', 'image' => '', 'template_id' => 0, 'max_servers' => 2, 'up_pct' => 80, 'idle_hours' => 24, 'name' => 'auto'],
     'retain' => ['on' => false, 'days_before' => 3, 'drop_pct' => 70, 'coupon_pct' => 15, 'coupon_days' => 7, 'ai_text' => true],
     'risk' => ['on' => false, 'alert_at' => 60, 'block_trial_at' => 50],
     'enroll' => ['license' => ''],
 ];
 const AU_SECRETS = ['cloud.token', 'enroll.license'];
+/** 2.56: SNI REALITY phổ biến để node thử khi pool của node ít */
+const AU_SNI_DEFAULTS = ['www.microsoft.com', 'www.apple.com', 'dl.google.com', 'www.cloudflare.com', 'addons.mozilla.org', 'www.amazon.com', 'gateway.icloud.com', 'swdist.apple.com', 'www.samsung.com', 'www.nvidia.com', 'www.oracle.com'];
 /** Hành động Autopilot được tự chạy theo mức */
 const AU_LEVEL_ACTIONS = [
     'safe' => ['node_flush_dns', 'node_reprobe', 'node_sync', 'notify_admin'],
@@ -68,7 +73,9 @@ function auCfgSave(string $sec, array $in): array {
             if ($new['on'] && (!function_exists('ptAiOn') || !ptAiOn())) fail('Cấu hình Trợ lý AI (nhà cung cấp + API key) trước khi bật Autopilot.'); break;
         case 'tickets': $clamp('min_conf', 50, 100); $clamp('max_per_ticket', 1, 5);
             if ($new['autosend'] && (!function_exists('ptAiOn') || !ptAiOn())) fail('Cấu hình Trợ lý AI trước.'); break;
-        case 'chat': $clamp('per_hour', 3, 200); if ($new['on'] && (!function_exists('ptAiOn') || !ptAiOn())) fail('Cấu hình Trợ lý AI trước.'); break;
+        case 'chat': $clamp('per_hour', 3, 200); if (($new['on'] || $new['tg']) && (!function_exists('ptAiOn') || !ptAiOn())) fail('Cấu hình Trợ lý AI trước.'); break;
+        case 'forecast': $clamp('alert_days', 3, 60); break;
+        case 'sub': case 'weekly': break;
         case 'cloud':
             if (!isset(AU_CLOUD[$new['provider']])) fail('Nhà cung cấp VPS không hỗ trợ.');
             foreach (['region', 'plan', 'image'] as $k) if ($new[$k] !== '' && !preg_match('/^[A-Za-z0-9._:-]{1,64}$/', $new[$k])) fail('Vùng / gói / hệ điều hành chỉ gồm chữ, số, . _ : -');
@@ -194,6 +201,7 @@ function auPilotUndo(array $me, int $id, int $i): array {
     if (!empty($r['undone'])) fail('Đã hoàn tác rồi.');
     $by = 'Hoàn tác Autopilot · ' . ($me['email'] ?? 'admin');
     if ($a['type'] === 'node_maintenance') { opsMaintenance((int)$a['node_id'], empty($a['on']), 'Hoàn tác', null, $by); $msg = 'Đã ' . (empty($a['on']) ? 'bật lại' : 'tắt') . " bảo trì {$a['node']}"; }
+    elseif ($a['type'] === 'node_sni') { $old = (string)($r['from_sni'] ?? ''); if ($old === '') fail('Không rõ SNI cũ.'); auSniApply((int)$a['node_id'], $old, $by); $msg = "Đã trả {$a['node']} về SNI $old"; }
     elseif ($a['type'] === 'node_evade_port') { $old = (int)($r['from_port'] ?? 0); if ($old < 1) fail('Không rõ cổng cũ.'); auEvadeApply((int)$a['node_id'], $old, $by, true); $msg = "Đã trả {$a['node']} về cổng $old"; }
     else fail('Việc này không hoàn tác được.');
     $res[$i]['undone'] = ['by' => $me['email'] ?? 'admin', 'at' => gmdate('c')];
@@ -245,7 +253,17 @@ function auNodeV063(array $n, array $metrics, array &$m): void {
     // AutoEvade
     if (is_array($e = $metrics['evade'] ?? null)) {
         $cands = array_values(array_filter(array_map('intval', (array)($e['candidates'] ?? [])), fn($p) => $p > 0 && $p < 65536));
-        $m['evade'] = ['blocked' => !empty($e['blocked']), 'since' => (int)($e['since'] ?? 0), 'port' => (int)($e['port'] ?? 0), 'reason' => mb_substr((string)($e['reason'] ?? ''), 0, 200), 'candidates' => array_slice($cands, 0, 3)];
+        $free = array_values(array_filter(array_map('intval', (array)($e['free'] ?? [])), fn($p) => $p > 0 && $p < 65536));   // 2.56: node 0.64 luôn báo cổng trống
+        $m['evade'] = ['blocked' => !empty($e['blocked']), 'since' => (int)($e['since'] ?? 0), 'port' => (int)($e['port'] ?? 0), 'reason' => mb_substr((string)($e['reason'] ?? ''), 0, 200), 'candidates' => array_slice($cands, 0, 3), 'free' => array_slice($free, 0, 3)];
+        // 2.56: chế độ tự nhảy cổng — đổi sang cổng trống định kỳ dù chưa bị chặn
+        if (!empty($n['auto_evade']) && ($n['evade_mode'] ?? '') === 'hop' && $free && !$m['evade']['blocked'] && empty($n['disabled'])
+            && cache()->add("au_hop:$nid", 1, max(1, min(168, (int)($n['hop_hours'] ?? 24) ?: 24)) * 3600 - 120)) {
+            if (cache()->get("au_hop_seen:$nid")) {   // lượt đầu sau khi bật chỉ đánh dấu, lượt sau mới nhảy
+                try { $old = auEvadeApply($nid, $free[0], 'Tự nhảy cổng'); auTg("hop:$nid", "🔁 Tự nhảy cổng: node {$name} $old → {$free[0]}. Khách nhận link mới khi cập nhật đăng ký.", 3600); $m['evade']['switched_to'] = $free[0]; }
+                catch (\Throwable $x) { opsEvent($nid, 'evade', 'error', 'Tự nhảy cổng không đổi được: ' . mb_substr($x->getMessage(), 0, 160)); }
+            }
+            cache()->put("au_hop_seen:$nid", 1, 30 * 86400);
+        }
         if ($m['evade']['blocked'] && empty($prev['evade']['blocked'])) {
             auTg("evade_blk:$nid", "🚧 Node {$name}: cổng {$m['evade']['port']} nghi bị chặn — {$m['evade']['reason']}" . ($cands ? "\nCổng dự phòng còn trống: " . implode(', ', $cands) : ''), 6 * 3600);
         }
@@ -260,6 +278,55 @@ function auNodeV063(array $n, array $metrics, array &$m): void {
             } catch (\Throwable $x) { opsEvent($nid, 'evade', 'error', 'Tự né chặn không đổi được cổng: ' . mb_substr($x->getMessage(), 0, 160)); }
         }
     }
+    auNodeV064($n, $metrics, $m, $prev);
+}
+/** 2.56: levals-node 0.64 — SmartRoute, SmartQoS, SniCheck (tự đổi SNI REALITY) */
+function auNodeV064(array $n, array $metrics, array &$m, array $prev): void {
+    $nid = (int)$n['id']; $name = (string)$n['name'];
+    if (is_array($s = $metrics['smart_route'] ?? null)) {
+        $cats = [];
+        foreach (array_slice((array)($s['cats'] ?? []), 0, 12, true) as $cat => $v) if (is_array($v) && preg_match('/^[a-z]{2,12}$/', (string)$cat)) {
+            $outs = [];
+            foreach (array_slice((array)($v['outs'] ?? []), 0, 8, true) as $t => $o) if (is_array($o) && preg_match('/^[A-Za-z0-9_.\-]{1,64}$/', (string)$t)) $outs[$t] = ['ms' => (int)($o['ms'] ?? 0), 'fail_pct' => (float)($o['fail_pct'] ?? 0), 'n' => (int)($o['n'] ?? 0)];
+            $cats[$cat] = ['best' => is_string($v['best'] ?? null) ? mb_substr($v['best'], 0, 64) : null, 'outs' => $outs];
+        }
+        $m['smart_route'] = ['cats' => $cats];
+    }
+    if (is_array($q = $metrics['qos'] ?? null)) {
+        $m['qos'] = ['base_ms' => isset($q['base_ms']) ? (int)$q['base_ms'] : null, 'now_ms' => isset($q['now_ms']) ? (int)$q['now_ms'] : null, 'congested' => !empty($q['congested']),
+            'events' => (int)($q['events'] ?? 0), 'cut_mbps' => isset($q['cut_mbps']) ? (int)$q['cut_mbps'] : null, 'total_mbps' => isset($q['total_mbps']) ? (int)$q['total_mbps'] : null];
+        if ($m['qos']['congested'] && empty($prev['qos']['congested']))
+            opsEvent($nid, 'qos', 'warn', "SmartQoS: độ trễ đường ra tăng vọt ({$m['qos']['base_ms']} → {$m['qos']['now_ms']} ms) — hạ nhẹ khách tải nặng");
+    }
+    if (is_array($r = $metrics['reality_sni'] ?? null)) {
+        $res = [];
+        foreach (array_slice((array)($r['results'] ?? []), 0, 12) as $x) if (is_array($x) && preg_match('/^[a-z0-9.-]{3,253}$/', (string)($x['host'] ?? '')))
+            $res[] = ['host' => $x['host'], 'ok' => !empty($x['ok']), 'ms' => (int)($x['ms'] ?? 0), 'h2' => !empty($x['h2']), 'err' => mb_substr((string)($x['err'] ?? ''), 0, 160)];
+        $m['reality_sni'] = ['at' => (int)($r['at'] ?? 0), 'results' => $res];
+        $at = $m['reality_sni']['at'];
+        if ($at && $at !== (int)($prev['reality_sni']['at'] ?? 0)) {
+            $ps = is_array($n['protocol_settings'] ?? null) ? $n['protocol_settings'] : (json_decode((string)($n['protocol_settings'] ?? ''), true) ?: []);
+            $cur = strtolower((string)($ps['reality_settings']['server_name'] ?? ''));
+            $c = null; foreach ($res as $x) if ($x['host'] === $cur) $c = $x;
+            $good = array_values(array_filter($res, fn($x) => $x['ok'] && $x['host'] !== $cur));
+            usort($good, fn($a, $b) => [$b['h2'], $a['ms']] <=> [$a['h2'], $b['ms']]);
+            $best = $good[0] ?? null;
+            $bad = $c && (!$c['ok'] || ($best && $c['ms'] > 3 * $best['ms'] && $c['ms'] > 400));
+            $m['sni_bad'] = $bad ? (int)($prev['sni_bad'] ?? 0) + 1 : 0;
+            if ($bad && $m['sni_bad'] === 1) opsEvent($nid, 'sni', 'warn', "SNI REALITY {$cur} " . ($c['ok'] ? "chậm ({$c['ms']} ms, tốt nhất {$best['host']} {$best['ms']} ms)" : "lỗi: {$c['err']}"));
+            // 2 lần đo liên tiếp xấu + bật tự đổi → đổi sang SNI tốt nhất (6 giờ tối đa 1 lần)
+            if ($bad && $best && $m['sni_bad'] >= 2 && !empty($n['sni_check']) && cache()->add("au_sni_cool:$nid", 1, 6 * 3600)) {
+                try {
+                    $old = auSniApply($nid, $best['host'], 'Tự đổi SNI');
+                    db()->prepare('INSERT INTO pt_ai_actions (account_id, agent, question, answer, actions, results, created_at) VALUES (?,?,?,?,?,?,?)')->execute([0, 'autopilot', 'Tự đổi SNI REALITY', "Node {$name}: SNI {$old} " . ($c['ok'] ? "chậm {$c['ms']} ms" : 'lỗi'),
+                        json_encode([['type' => 'node_sni', 'node_id' => $nid, 'node' => $name, 'sni' => $best['host'], 'reason' => $c['ok'] ? 'chậm' : 'lỗi']], JSON_UNESCAPED_UNICODE),
+                        json_encode([['ok' => true, 'msg' => "Đổi SNI $old → {$best['host']} ({$best['ms']} ms)", 'by' => 'autopilot', 'at' => gmdate('c', auNow()), 'undo' => true, 'from_sni' => $old]], JSON_UNESCAPED_UNICODE), gmdate('Y-m-d H:i:s', auNow())]);
+                    auTg("sni:$nid", "🔁 Node {$name}: SNI REALITY $old " . ($c['ok'] ? "chậm ({$c['ms']} ms)" : 'không bắt tay được') . " → đã đổi sang {$best['host']} ({$best['ms']} ms). Khách nhận SNI mới khi cập nhật đăng ký.", 6 * 3600);
+                    $m['sni_bad'] = 0;
+                } catch (\Throwable $x) { opsEvent($nid, 'sni', 'error', 'Không đổi được SNI: ' . mb_substr($x->getMessage(), 0, 160)); }
+            }
+        } else $m['sni_bad'] = (int)($prev['sni_bad'] ?? 0);
+    }
 }
 /** Cấu hình gửi node (pxNodeConfig) */
 function auNodeConfig(array $node, array &$r): void {
@@ -267,8 +334,64 @@ function auNodeConfig(array $node, array &$r): void {
     $cl = array_values(array_filter(array_map('strval', (array)json_decode((string)($node['abuse_clear'] ?? ''), true)), fn($x) => preg_match('/^\d+:\d+$/', $x)));
     if ($cl) $r['abuse_clear'] = $cl;
     if (!empty($node['auto_tune'])) $r['auto_tune'] = true;
-    if (!empty($node['auto_evade'])) { $r['auto_evade'] = true; if (trim((string)($node['evade_ports'] ?? '')) !== '') $r['evade_ports'] = [(string)$node['evade_ports']]; }
+    // 2.56: levals-node 0.64 — định tuyến tự học, chống nghẽn, kiểm tra SNI REALITY
+    $so = trim((string)($node['smart_outs'] ?? '')) === '*' ? auAutoOuts($node, $r, true)   // '*' = tự động: direct + mọi outbound
+        : array_values(array_filter(array_map('trim', explode(',', (string)($node['smart_outs'] ?? ''))), fn($x) => preg_match('/^[A-Za-z0-9_.\-]{1,64}$/', $x)));
+    if (count($so) >= 2) $r['smart_outs'] = $so;
+    if (!empty($node['smart_qos'])) $r['smart_qos'] = true;
+    if (!empty($node['sni_check']) && ($hs = auSniCandidates($node))) $r['sni_candidates'] = $hs;
+    if (!empty($node['auto_evade'])) { $r['auto_evade'] = true; if (trim((string)($node['evade_ports'] ?? '')) !== '') $r['evade_ports'] = [(string)$node['evade_ports']]; }   // 'auto' = node tự chọn cổng trống (≥ 0.64)
 }
+/** 2.56: outbound tự động cho node (mở khoá dự phòng / định tuyến tự học): mọi outbound node dùng được, trừ chặn và mặc định;
+ *  xếp outbound đi nhanh (theo số đo định tuyến tự học) lên trước. $withDirect: thêm "direct" ở đầu (cho định tuyến tự học) */
+function auAutoOuts(array $node, array $r, bool $withDirect): array {
+    $tags = [];
+    foreach (array_merge((array)($r['native_outbounds'] ?? []), (array)($r['custom_outbounds'] ?? [])) as $o) {
+        $t = (string)($o['tag'] ?? ''); $pr = strtolower((string)($o['protocol'] ?? $o['type'] ?? ''));
+        if ($t === '' || in_array(strtolower($t), ['direct', 'block', 'dns-out', strtolower((string)($r['default_out'] ?? ''))], true) || in_array($pr, ['block', 'blackhole', 'dns'], true)) continue;
+        if (!preg_match('/^[A-Za-z0-9_.\-]{1,64}$/', $t) || in_array($t, $tags, true)) continue;
+        $tags[] = $t;
+    }
+    $mm = json_decode((string)($node['metrics'] ?? ''), true) ?: [];
+    $score = [];   // ms trung bình qua mọi loại dịch vụ, nhân phạt lỗi
+    foreach ((array)($mm['smart_route']['cats'] ?? []) as $c) foreach ((array)($c['outs'] ?? []) as $t => $x) {
+        $score[$t][] = (float)($x['ms'] ?? 0) * (1 + 6 * (float)($x['fail_pct'] ?? 0) / 100);
+    }
+    usort($tags, fn($a, $b) => (isset($score[$a]) ? array_sum($score[$a]) / count($score[$a]) : 1e6) <=> (isset($score[$b]) ? array_sum($score[$b]) / count($score[$b]) : 1e6));
+    $tags = array_slice($tags, 0, $withDirect ? 7 : 6);
+    return $withDirect ? array_merge(['direct'], $tags) : $tags;
+}
+/** SNI REALITY cần node kiểm tra: hiện tại, pool, rồi các SNI phổ biến (tối đa 12) */
+function auSniCandidates(array $node): array {
+    $ps = is_array($node['protocol_settings'] ?? null) ? $node['protocol_settings'] : (json_decode((string)($node['protocol_settings'] ?? ''), true) ?: []);
+    $r = $ps['reality_settings'] ?? null; if (!is_array($r)) return [];
+    $tls = ($node['type'] ?? '') === 'anytls' ? (int)($ps['tls_mode'] ?? 1) : (int)($ps['tls'] ?? 0); if ($tls !== 2) return [];
+    $out = [];
+    foreach (array_merge([(string)($r['server_name'] ?? '')], (array)($r['server_name_pool'] ?? []), AU_SNI_DEFAULTS) as $h) {
+        $h = strtolower(trim((string)$h)); $h = explode(':', explode('/', preg_replace('#^https?://#i', '', $h), 2)[0], 2)[0];
+        if ($h !== '' && preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/', $h) && !in_array($h, $out, true)) $out[] = $h;
+        if (count($out) >= 12) break;
+    }
+    return $out;
+}
+/** Đổi SNI REALITY của node (thêm vào pool nếu chưa có). Trả về SNI cũ */
+function auSniApply(int $nodeId, string $sni, string $by): string {
+    $n = auNodeRow($nodeId); if (!$n) fail('Không có node này.', 404);
+    $ps = json_decode((string)$n['protocol_settings'], true) ?: [];
+    if (!is_array($ps['reality_settings'] ?? null)) fail('Node không dùng REALITY.');
+    $sni = strtolower(trim($sni)); if (!preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/', $sni)) fail('SNI không hợp lệ.');
+    $old = (string)($ps['reality_settings']['server_name'] ?? '');
+    $ps['reality_settings']['server_name'] = $sni;
+    $pool = array_values(array_unique(array_filter(array_map(fn($x) => strtolower(trim((string)$x)), (array)($ps['reality_settings']['server_name_pool'] ?? [])))));
+    foreach ([$old, $sni] as $h) if ($h !== '' && !in_array($h, $pool, true)) $pool[] = $h;
+    $ps['reality_settings']['server_name_pool'] = $pool;
+    db()->prepare('UPDATE px_nodes SET protocol_settings = ?, updated_at = ? WHERE id = ?')->execute([json_encode($ps, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), lnow(), $nodeId]);
+    if (function_exists('opsSync')) opsSync($nodeId, $by);
+    opsEvent($nodeId, 'sni', 'warn', "Đổi SNI REALITY $old → $sni · $by");
+    adminLog('px_node', "node #$nodeId đổi SNI REALITY $old → $sni ($by)");
+    return $old;
+}
+
 /** Gỡ giới hạn AbuseGuard cho khách trên node */
 function auAbuseClear(int $nodeId, int $uid): array {
     $n = auNodeRow($nodeId); if (!$n) fail('Không có node này.', 404);
@@ -481,6 +604,11 @@ function auChat(array $a, array $history, string $msg): array {
     if (!$c['on'] || !function_exists('ptAiOn') || !ptAiOn()) fail('Trợ lý AI chưa bật — hãy mở ticket để nhân viên hỗ trợ.', 404);
     $msg = trim(mb_substr($msg, 0, 1000)); if ($msg === '') fail('Nhập câu hỏi.');
     if (!auRateHour('aichat:' . $a['id'], $c['per_hour'])) fail('Bạn đã hỏi nhiều trong 1 giờ — hãy mở ticket để nhân viên hỗ trợ tiếp.', 429);
+    return auChatAnswer($a, $history, $msg);
+}
+/** Câu trả lời AI cho khách (dùng chung web + Telegram) */
+function auChatAnswer(array $a, array $history, string $msg): array {
+    $msg = trim(mb_substr($msg, 0, 1000));
     $st = ptState($a); $used = (int)($st['u'] ?? 0) + (int)($st['d'] ?? 0); $tot = (int)($st['transfer'] ?? 0);
     $ctx = "Thông tin khách (dùng khi liên quan):\n- Gói: " . ($st['plan']['name'] ?? 'chưa có gói') . "\n- Lưu lượng: đã dùng " . round($used / 1073741824, 2) . ' GB' . ($tot ? ' / ' . round($tot / 1073741824, 2) . ' GB' : '')
         . "\n- Hết hạn: " . (!empty($st['expired_at']) ? gmdate('Y-m-d', strtotime($st['expired_at'])) : 'không hạn');
@@ -495,7 +623,7 @@ function auChat(array $a, array $history, string $msg): array {
     $msgs = [];
     foreach (array_slice($history, -8) as $h) if (is_array($h) && in_array($h['role'] ?? '', ['user', 'assistant'], true) && isset($h['content'])) $msgs[] = ['role' => $h['role'], 'content' => mb_substr((string)$h['content'], 0, 1500)];
     $msgs[] = ['role' => 'user', 'content' => $msg];
-    try { $ans = ptAiChat($sys, $msgs, 600); } catch (\Throwable $e) { fail('Trợ lý AI đang bận — thử lại sau hoặc mở ticket.', 424); }
+    try { $ans = ptAiChat($sys, $msgs, 600); } catch (\Throwable $e) { throw new RuntimeException('Trợ lý AI đang bận — thử lại sau hoặc mở ticket.'); }
     $handoff = str_contains($ans, '[HANDOFF]') || (bool)preg_match(AU_SENSITIVE, $msg);
     return ['answer' => trim(str_replace('[HANDOFF]', '', $ans)), 'handoff' => $handoff];
 }
@@ -620,10 +748,168 @@ function auRetainReport(): array {
     return ['sent_expiring' => (int)($sent['expiring'] ?? 0), 'sent_dropping' => (int)($sent['dropping'] ?? 0), 'renewed_14d' => $conv, 'coupon_used' => (int)$u->fetchColumn()];
 }
 
+/* ======================= 2.56 · Link đăng ký cá nhân hoá ======================= */
+/** Khoá dải mạng (gần đúng nhà mạng): /16 với IPv4, /32 với IPv6 */
+function auNetKey(string $ip): string {
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) { $p = explode('.', $ip); return "v4:{$p[0]}.{$p[1]}"; }
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) { $b = inet_pton($ip); return 'v6:' . bin2hex(substr($b, 0, 4)); }
+    return '';
+}
+/** Mỗi 10 phút: ghi nhận khách (và dải mạng của khách) đang dùng ổn định node nào — trung bình trượt, lưu trong cache 14 ngày */
+function auSubLearn(): array {
+    if (!auCfg()['sub']['personal'] || (int)gmdate('i', auNow()) % 10 !== 5) return [];
+    $since = gmdate('Y-m-d H:i:s', auNow() - 600);
+    try { $s = db()->prepare('SELECT node_id, user_id, ips FROM px_alive WHERE at > ?'); $s->execute([$since]); $rows = $s->fetchAll(); } catch (\Throwable $e) { return []; }
+    $pop = cache()->get('au_subpop'); $pop = is_array($pop) ? $pop : ['net' => [], 'user' => []];
+    foreach (['net', 'user'] as $k) foreach ($pop[$k] as $key => $nodes) {   // giảm dần ~5% mỗi lượt → số đo cũ phai sau vài ngày
+        foreach ($nodes as $nid => $w) { $w *= 0.95; if ($w < 0.05) unset($pop[$k][$key][$nid]); else $pop[$k][$key][$nid] = round($w, 3); }
+        if (!$pop[$k][$key]) unset($pop[$k][$key]);
+    }
+    foreach ($rows as $r) {
+        $nid = (int)$r['node_id']; $uid = (int)$r['user_id']; if ($nid <= 0 || $uid <= 0) continue;
+        $pop['user'][$uid][$nid] = ($pop['user'][$uid][$nid] ?? 0) + 1;
+        foreach (array_slice((array)json_decode((string)$r['ips'], true), 0, 4) as $ip) if (($k = auNetKey((string)$ip)) !== '') $pop['net'][$k][$nid] = ($pop['net'][$k][$nid] ?? 0) + 1;
+    }
+    foreach (['net' => 20000, 'user' => 50000] as $k => $cap) if (count($pop[$k]) > $cap) $pop[$k] = array_slice($pop[$k], -$cap, null, true);
+    cache()->put('au_subpop', $pop, 14 * 86400);
+    return ['sub_learn:' . count($rows)];
+}
+/** Điểm gắn bó 0..1 của khách với từng node: 60% node chính khách hay dùng + 40% node người cùng dải mạng hay dùng */
+function auSubAffinity(?array $u, string $ip): array {
+    if (!auCfg()['sub']['personal']) return [];
+    $pop = cache()->get('au_subpop'); if (!is_array($pop)) return [];
+    $share = function (?array $m): array { if (!$m) return []; $t = array_sum($m); return $t > 0 ? array_map(fn($w) => $w / $t, $m) : []; };
+    $us = $share($u ? ($pop['user'][(int)$u['id']] ?? null) : null);
+    $ns = $share(($k = auNetKey($ip)) !== '' ? ($pop['net'][$k] ?? null) : null);
+    $out = [];
+    foreach (array_unique(array_merge(array_keys($us), array_keys($ns))) as $nid) $out[(int)$nid] = 0.6 * ($us[$nid] ?? 0) + 0.4 * ($ns[$nid] ?? 0);
+    return $out;
+}
+function auSubStats(): array {
+    $pop = cache()->get('au_subpop');
+    return ['nets' => is_array($pop) ? count($pop['net'] ?? []) : 0, 'users' => is_array($pop) ? count($pop['user'] ?? []) : 0];
+}
+
+/* ======================= 2.56 · AI trả lời khách trên Telegram ======================= */
+/** Tin nhắn thường (không phải lệnh) của khách đã liên kết → AI trả lời như chat trên web. Trả true nếu đã xử lý */
+function auTgAi(array $a, string $chat, string $text): bool {
+    $c = auCfg()['chat']; if (!$c['tg'] || !function_exists('ptAiOn') || !ptAiOn() || $text === '' || str_starts_with($text, '/')) return false;
+    $hk = 'au_tgh:' . $chat; $h = cache()->get($hk); $h = is_array($h) ? $h : [];
+    try {
+        if (!auRateHour('aichat:' . $a['id'], $c['per_hour'])) { ptTgSend($chat, 'Bạn đã hỏi nhiều trong 1 giờ — bấm nút bên dưới để chuyển cho nhân viên.'); $r = ['answer' => '', 'handoff' => true]; }
+        else $r = auChatAnswer($a, $h, $text);
+    } catch (\Throwable $e) { $r = ['answer' => 'Trợ lý AI đang bận — bấm nút bên dưới để chuyển cho nhân viên.', 'handoff' => true]; }
+    $h[] = ['role' => 'user', 'content' => mb_substr($text, 0, 1000)];
+    if ($r['answer'] !== '') $h[] = ['role' => 'assistant', 'content' => mb_substr($r['answer'], 0, 1500)];
+    cache()->put($hk, array_slice($h, -12), 7200);
+    $kb = [[['text' => '👤 Chuyển cho nhân viên', 'callback_data' => 'aih']]];
+    if ($r['answer'] !== '') ptTgApi('sendMessage', ['chat_id' => $chat, 'text' => '🤖 ' . $r['answer'], 'disable_web_page_preview' => true] + ($r['handoff'] ? ['reply_markup' => ['inline_keyboard' => $kb]] : []));
+    elseif ($r['handoff']) ptTgApi('sendMessage', ['chat_id' => $chat, 'text' => 'Chuyển cuộc trò chuyện cho nhân viên?', 'reply_markup' => ['inline_keyboard' => $kb]]);
+    return true;
+}
+/** Nút "Chuyển cho nhân viên" trên Telegram */
+function auTgCallback(array $cq): void {
+    $chat = (string)($cq['message']['chat']['id'] ?? '');
+    ptTgApi('answerCallbackQuery', ['callback_query_id' => (string)($cq['id'] ?? '')]);
+    if ($chat === '' || ($cq['message']['chat']['type'] ?? '') !== 'private') return;
+    $f = db()->prepare('SELECT * FROM pt_accounts WHERE tg_id = ?'); $f->execute([$chat]); $a = $f->fetch(); if (!$a) return;
+    $h = cache()->get('au_tgh:' . $chat); $h = is_array($h) ? $h : [];
+    try { $r = auChatHandoff($a, $h, 'Cần nhân viên hỗ trợ (từ Telegram AI)'); cache()->forget('au_tgh:' . $chat); ptTgSend($chat, "✅ Đã chuyển cho nhân viên — ticket #{$r['ticket_id']}. Nhân viên sẽ trả lời tại đây và trong trang khách."); }
+    catch (\App\Core\ApiResponse $e) { throw $e; }
+    catch (\Throwable $e) { ptTgSend($chat, 'Chưa chuyển được — hãy mở ticket trong trang khách: ' . ptUrl('tickets')); }
+}
+
+/* ======================= 2.56 · Dự báo dung lượng ======================= */
+/** Hồi quy tuyến tính đơn: trả [hệ số góc / ngày, giá trị cuối ước lượng] */
+function auLinReg(array $ys): array {
+    $n = count($ys); if ($n < 2) return [0.0, (float)($ys[0] ?? 0)];
+    $mx = ($n - 1) / 2; $my = array_sum($ys) / $n; $num = 0; $den = 0;
+    foreach (array_values($ys) as $i => $y) { $num += ($i - $mx) * ($y - $my); $den += ($i - $mx) ** 2; }
+    $b = $den ? $num / $den : 0; return [$b, $my + $b * ($n - 1 - $mx)];
+}
+/** Mỗi node: lưu lượng 28 ngày, tăng trưởng / tuần, đỉnh băng thông 3 ngày so với băng thông đo được, hạn mức tháng */
+function auForecast(): array {
+    $pdo = db(); $now = auNow(); $days = 28;
+    $from = gmdate('Y-m-d', $now - $days * 86400);
+    $s = $pdo->prepare('SELECT node_id, day, SUM(u + d) b FROM px_stat WHERE day >= ? GROUP BY node_id, day'); $s->execute([$from]);
+    $series = [];
+    foreach ($s->fetchAll() as $r) $series[(int)$r['node_id']][$r['day']] = (int)$r['b'];
+    $peak = [];
+    try { $q = $pdo->prepare('SELECT node_id, MAX(up + down) p FROM px_node_metrics WHERE at >= ? GROUP BY node_id'); $q->execute([gmdate('Y-m-d H:i', $now - 3 * 86400)]); foreach ($q->fetchAll() as $r) $peak[(int)$r['node_id']] = (float)$r['p']; } catch (\Throwable $e) {}
+    $mStart = gmdate('Y-m-01', $now); $dim = (int)gmdate('t', $now); $dom = (int)gmdate('j', $now);
+    $nodes = []; $alertDays = auCfg()['forecast']['alert_days'];
+    foreach ($pdo->query('SELECT id, name, metrics, transfer_enable FROM px_nodes WHERE parent_id IS NULL AND disabled = 0')->fetchAll() as $nr) {
+        $id = (int)$nr['id']; $ys = [];
+        for ($i = $days; $i >= 1; $i--) $ys[] = $series[$id][gmdate('Y-m-d', $now - $i * 86400)] ?? 0;
+        $avg7 = array_sum(array_slice($ys, -7)) / 7; $prev7 = array_sum(array_slice($ys, -14, 7)) / 7;
+        [$slope] = auLinReg($ys);
+        $growth = $avg7 > 0 ? round($slope * 7 / max(1, $avg7) * 100, 1) : 0.0;   // %/tuần theo xu hướng 28 ngày
+        $mm = json_decode((string)$nr['metrics'], true) ?: [];
+        $bw = (int)($mm['bandwidth']['down_mbps'] ?? 0);
+        $peakMbps = isset($peak[$id]) ? round($peak[$id] * 8 / 1e6, 1) : null;   // up+down là byte/giây
+        $util = ($bw > 0 && $peakMbps !== null) ? round($peakMbps / $bw * 100, 1) : null;
+        $full = null;   // số ngày tới khi đỉnh chạm 90% băng thông nếu tăng trưởng giữ nguyên
+        if ($util !== null) { if ($util >= 90) $full = 0; elseif ($growth > 0.5) $full = (int)ceil(log(90 / max(1, $util)) / log(1 + $growth / 100) * 7); }
+        $capB = (int)($nr['transfer_enable'] ?? 0); $usedM = 0; $proj = null; $capDay = null;
+        if ($capB > 0) {
+            foreach ($series[$id] ?? [] as $d => $b) if ($d >= $mStart) $usedM += $b;
+            $proj = $usedM + $avg7 * ($dim - $dom + 1);
+            if ($proj > $capB && $avg7 > 0) $capDay = gmdate('Y-m-d', $now + (int)max(0, ($capB - $usedM) / $avg7) * 86400);
+        }
+        $risk = ($full !== null && $full <= $alertDays) || $capDay !== null;
+        $nodes[] = ['id' => $id, 'name' => $nr['name'], 'avg7_gb' => round($avg7 / 1073741824, 2), 'prev7_gb' => round($prev7 / 1073741824, 2), 'growth_week_pct' => $growth,
+            'peak_mbps' => $peakMbps, 'bw_mbps' => $bw ?: null, 'util_pct' => $util, 'days_to_full' => $full, 'cap_gb' => $capB ? round($capB / 1073741824) : null,
+            'month_proj_gb' => $proj !== null ? round($proj / 1073741824, 1) : null, 'cap_exceed_on' => $capDay, 'risk' => $risk,
+            'series_gb' => array_map(fn($b) => round($b / 1073741824, 2), $ys)];
+    }
+    usort($nodes, fn($a, $b) => [$b['risk'], $a['days_to_full'] ?? 9999] <=> [$a['risk'], $b['days_to_full'] ?? 9999]);
+    $tot = array_map(fn($i) => array_sum(array_map(fn($n) => $n['series_gb'][$i], $nodes)), range(0, $days - 1));
+    [$ts] = auLinReg($tot); $t7 = array_sum(array_slice($tot, -7)) / 7;
+    $risky = array_values(array_filter($nodes, fn($n) => $n['risk']));
+    $need = 0; foreach ($risky as $n) if ($n['days_to_full'] !== null && $n['util_pct']) $need += max(0, $n['util_pct'] / 70 - 1);
+    return ['nodes' => $nodes, 'total_series_gb' => $tot, 'total_growth_week_pct' => $t7 > 0 ? round($ts * 7 / $t7 * 100, 1) : 0, 'risky' => count($risky),
+        'suggest_nodes' => (int)ceil($need), 'alert_days' => $alertDays, 'at' => gmdate('c', $now)];
+}
+/** Mỗi ngày 03:20 UTC: node sắp đầy / sắp vượt hạn mức tháng → báo Telegram (mỗi node 1 lần / ngày) */
+function auForecastTick(): array {
+    if (gmdate('H:i', auNow()) !== '03:20') return [];
+    $f = auForecast(); $msg = [];
+    foreach ($f['nodes'] as $n) if ($n['risk'] && cache()->add('au_fc:' . $n['id'] . ':' . gmdate('Ymd', auNow()), 1, 86400))
+        $msg[] = "• {$n['name']}: " . implode('; ', array_filter([$n['days_to_full'] !== null ? ($n['days_to_full'] === 0 ? "đỉnh đã ≥ 90% băng thông ({$n['util_pct']}%)" : "đỉnh chạm 90% băng thông sau ~{$n['days_to_full']} ngày (đang {$n['util_pct']}%, tăng {$n['growth_week_pct']}%/tuần)") : null,
+            $n['cap_exceed_on'] ? "vượt hạn mức tháng {$n['cap_gb']} GB khoảng {$n['cap_exceed_on']}" : null]));
+    if ($msg) auTg('fc:' . gmdate('Ymd', auNow()), "📈 Dự báo dung lượng\n" . implode("\n", $msg) . ($f['suggest_nodes'] ? "\nGợi ý: thêm khoảng {$f['suggest_nodes']} node." : ''), 86400);
+    return $msg ? ['forecast:' . count($msg)] : [];
+}
+
+/* ======================= 2.56 · Báo cáo tuần AI ======================= */
+/** Nhận định AI cho báo cáo tuần (null nếu tắt / AI lỗi) */
+function auWeeklyAi(array $w): ?string {
+    if ((!auCfg()['weekly']['ai'] && empty($w['__force'])) || !function_exists('ptAiOn') || !ptAiOn()) return null;
+    unset($w['__force']);
+    $from = $w['from'] . ' 00:00:00'; $to = gmdate('Y-m-d H:i:s', strtotime($w['to'] . ' UTC') + 86400);
+    $ev = db()->prepare("SELECT n.name, e.kind, e.level, e.message FROM px_node_events e LEFT JOIN px_nodes n ON n.id = e.node_id WHERE e.level <> 'info' AND e.created_at >= ? AND e.created_at < ? ORDER BY e.id DESC LIMIT 60");
+    $ev->execute([$from, $to]);
+    $ap = db()->prepare("SELECT question, results FROM pt_ai_actions WHERE agent IN ('autopilot','triage') AND created_at >= ? AND created_at < ?"); $ap->execute([$from, $to]);
+    $auto = 0; foreach ($ap->fetchAll() as $r) foreach ((array)json_decode((string)$r['results'], true) as $x) if (!empty($x['ok']) && ($x['by'] ?? '') !== 'pending') $auto++;
+    $fc = auForecast(); foreach ($fc['nodes'] as &$n) unset($n['series_gb']); unset($n);
+    $data = ['so_lieu_tuan' => $w, 'su_co' => array_map(fn($r) => [$r['name'] ?? '?', $r['kind'], $r['level'], mb_substr((string)$r['message'], 0, 160)], $ev->fetchAll()),
+        'viec_tu_dong_da_lam' => $auto, 'giu_chan_khach_30_ngay' => auRetainReport(), 'du_bao_dung_luong' => array_diff_key($fc, ['total_series_gb' => 1])];
+    $sys = ptAiSystem("Nhiệm vụ: viết phần nhận định cho báo cáo tuần gửi chủ dịch vụ VPN qua Telegram.\n"
+        . "Chỉ dựa trên DỮ LIỆU JSON (UTC; byte; tiền là đơn vị nhỏ nhất của tiền tệ panel). Không bịa số.\n"
+        . "Viết tiếng Việt, văn bản thuần, tối đa 18 dòng, gồm đúng 4 mục có tiêu đề ngắn: 1) Điểm chính tuần này, 2) Sự cố & nguyên nhân gốc (gom sự cố cùng nguyên nhân), 3) Khách hàng & doanh thu, 4) Việc nên làm tuần tới (3-5 gạch đầu dòng cụ thể, ưu tiên theo tác động).");
+    try { $t = trim(ptAiChat($sys, [['role' => 'user', 'content' => mb_substr(json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 0, 40000)]], 1200)); }
+    catch (\Throwable $e) { error_log('[vpn] weekly ai ' . $e->getMessage()); return null; }
+    if ($t === '') return null;
+    $h = json_decode((string)setting('au_weekly_hist', ''), true) ?: [];
+    array_unshift($h, ['from' => $w['from'], 'to' => $w['to'], 'text' => mb_substr($t, 0, 6000), 'stats' => insWeeklyText($w), 'at' => gmdate('c', auNow())]);
+    setSetting('au_weekly_hist', json_encode(array_slice($h, 0, 12), JSON_UNESCAPED_UNICODE));
+    return $t;
+}
+
 /* ======================= Tick + route ======================= */
 function auTick(): array {
     $done = [];
-    foreach (['auPilotTick', 'auCloudTick', 'auRetainTick'] as $f) { try { $done = array_merge($done, $f()); } catch (\Throwable $e) { if ($e instanceof \App\Core\ApiResponse) continue; error_log("[vpn] $f " . $e->getMessage()); } }
+    foreach (['auPilotTick', 'auCloudTick', 'auRetainTick', 'auSubLearn', 'auForecastTick'] as $f) { try { $done = array_merge($done, $f()); } catch (\Throwable $e) { if ($e instanceof \App\Core\ApiResponse) continue; error_log("[vpn] $f " . $e->getMessage()); } }
     return $done;
 }
 /** admin_ops_ai_pilot* / admin_ops_cloud* / admin_ops_enroll* / admin_ops_abuse_clear / admin_ops_evade (không khớp → trả về để route cũ xử lý) */
@@ -659,6 +945,27 @@ function auOpsRoute(string $action, array $me): void {
         requirePost(); out(auAbuseClear(int_in('node_id'), int_in('uid')));
     case 'admin_ops_evade':
         requirePost(); $old = auEvadeApply(int_in('node_id'), int_in('port'), 'đổi tay bởi ' . ($me['email'] ?? 'admin')); out(['ok' => true, 'from' => $old]);
+    // 2.56
+    case 'admin_ops_sni':
+        requirePost(); $sni = strtolower(lstr('sni', 253));
+        if (!preg_match('/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/', $sni)) fail('Tên miền SNI không hợp lệ.');
+        $old = auSniApply(int_in('node_id'), $sni, 'đổi tay bởi ' . ($me['email'] ?? 'admin')); out(['ok' => true, 'from' => $old]);
+    case 'admin_ops_forecast':
+        session_write_close_compat(); out(auForecast() + ['cfg' => auCfg()['forecast']]);
+    case 'admin_ops_ai_weekly':
+        session_write_close_compat(); $c = auCfg();
+        out(['hist' => json_decode((string)setting('au_weekly_hist', ''), true) ?: [], 'cfg' => ['weekly' => $c['weekly'], 'sub' => $c['sub'], 'forecast' => $c['forecast']], 'sub_stats' => auSubStats(), 'ai' => function_exists('ptAiOn') && ptAiOn()]);
+    case 'admin_ops_ai_weekly_run':
+        requirePost(); if (!cache()->add('au_weekly_manual', 1, 60)) fail('Vừa chạy — đợi 1 phút.');
+        if (!function_exists('ptAiOn') || !ptAiOn()) fail('Cấu hình Trợ lý AI trước.');
+        $w = insWeekly(); $t = auWeeklyAi($w + ['__force' => 1]); if ($t === null) fail('AI không phản hồi — kiểm tra cấu hình Trợ lý AI.', 424);
+        if (!empty(input()['send'])) ptAdminTg(insWeeklyText($w) . "\n\n🤖 Nhận định của AI\n" . $t);
+        out(['text' => $t, 'hist' => json_decode((string)setting('au_weekly_hist', ''), true) ?: []]);
+    case 'admin_ops_ai_auto_save':
+        requirePost(); $in = input(); $sec = (string)($in['section'] ?? '');
+        if (!in_array($sec, ['sub', 'weekly', 'forecast'], true)) fail('Mục cấu hình không hợp lệ.');
+        auCfgSave($sec, is_array($in['cfg'] ?? null) ? $in['cfg'] : []); $c = auCfg();
+        out(['cfg' => ['weekly' => $c['weekly'], 'sub' => $c['sub'], 'forecast' => $c['forecast']]]);
     }
 }
 /** admin_pt_autocx* (tự trả lời ticket, chat AI, giữ chân, rủi ro) */

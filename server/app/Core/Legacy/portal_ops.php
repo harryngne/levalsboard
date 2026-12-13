@@ -583,6 +583,7 @@ function opsAdminRoute(string $action): never {
             'threat' => !empty($r['threat_block']) ? ($mm['threat'] ?? ['domains' => 0, 'blocked' => 0]) : null, 'quiet_hour' => $mm['quiet_hour'] ?? null, 'revs_on' => insRevOn(),   // 2.50
             'cert' => $mm['cert'] ?? null, 'watchdog' => $mm['watchdog'] ?? null, 'device_swaps' => $mm['device_swaps'] ?? null,   // 2.52
             'abuse_guard' => $mm['abuse_guard'] ?? null, 'nettune' => $mm['nettune'] ?? null, 'evade' => $mm['evade'] ?? null,   // 2.54
+            'smart_route' => $mm['smart_route'] ?? null, 'qos' => $mm['qos'] ?? null, 'reality_sni' => $mm['reality_sni'] ?? null, 'sni_cur' => isset($mm['reality_sni']) && function_exists('auNodeRow') && ($nr = auNodeRow($nid)) ? strtolower((string)((json_decode((string)($nr['protocol_settings'] ?? ''), true) ?: [])['reality_settings']['server_name'] ?? '')) : null,   // 2.56
             'unlock_failover' => $mm['unlock_failover'] ?? null, 'peak' => $mm['peak'] ?? null, 'config_guard' => $mm['config_guard'] ?? null, 'ip_rep' => $mm['ip_rep'] ?? null,   // 2.51
             'fair_share_mbps' => (int)($r['fair_share_mbps'] ?? 0), 'access_trail' => !empty($r['access_trail']), 'diag_kinds' => INS_DIAG_KINDS]);
     case 'admin_ops_node_revs':   // 2.50: lịch sử cấu hình node

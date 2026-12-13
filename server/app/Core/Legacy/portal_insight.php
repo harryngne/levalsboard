@@ -219,7 +219,11 @@ function insWeeklyTick(): array {
     if ((int)gmdate('N') !== $cfg['dow'] || (int)gmdate('G') !== $cfg['hour']) return [];
     $wk = gmdate('o-W'); if (setting('weekly_sent', '') === $wk) return [];
     setSetting('weekly_sent', $wk);
-    try { ptAdminTg(insWeeklyText(insWeekly())); } catch (\Throwable $e) { error_log('[vpn] weekly ' . $e->getMessage()); return []; }
+    try {
+        $w = insWeekly(); $txt = insWeeklyText($w);
+        if (function_exists('auWeeklyAi') && ($ai = auWeeklyAi($w))) $txt .= "\n\n🤖 Nhận định của AI\n" . $ai;   // 2.56
+        ptAdminTg($txt);
+    } catch (\Throwable $e) { error_log('[vpn] weekly ' . $e->getMessage()); return []; }
     return ['weekly:' . $wk];
 }
 

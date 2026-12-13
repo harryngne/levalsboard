@@ -18,7 +18,9 @@ const PT_TIERS_DEF = [
     ['key' => 'platinum', 'name' => 'Bạch kim',   'min' => 3000000,  'bonus' => 6,  'discount' => 5, 'rate' => 90,  'ck' => 2,   'color' => '#0ea5e9'],
     ['key' => 'diamond',  'name' => 'Kim cương',  'min' => 10000000, 'bonus' => 10, 'discount' => 8, 'rate' => 80,  'ck' => 3,   'color' => '#8b5cf6'],
 ];
-const PT_CHECKIN_DEF = '100,150,200,250,300,400,1024';   // MB ngày 1 → 7
+const PT_CHECKIN_DEF = '100,150,200,250,300,400,1024';   // MB ngày 1 → 7 (cũ, trước 2.56)
+const PT_COIN_DEF = '1,1,1,1,2,2,3';   // 2.56: xu ngày 1 → 7 (11 xu / tuần)
+const PT_COIN_PLAN_DEF = 300;   // xu cần cho gói tháng rẻ nhất khi admin để trống giá trị xu (~6 tháng điểm danh đều)
 
 /** Danh sách cấp (đã kiểm tra, sắp theo mốc tăng dần). Setting hỏng → dùng mặc định. */
 function ptTiers(): array {
@@ -89,6 +91,44 @@ function ptTopupBonus(array $t, int $credit): void {
 /* ---------- điểm danh ---------- */
 function ptToday(int $offsetDays = 0): string { return (new DateTimeImmutable('now', new DateTimeZone('Asia/Ho_Chi_Minh')))->modify(($offsetDays >= 0 ? '+' : '') . $offsetDays . ' day')->format('Y-m-d'); }
 /** MB thưởng ngày 1 → 7 */
+/** 2.56: thưởng điểm danh là xu (riêng của web, chỉ dùng mua gói) */
+function ptCheckinCoins(): array {
+    $v = array_values(array_filter(array_map('intval', preg_split('/[\s,;]+/', ptCfg('pt_checkin_coins') ?: PT_COIN_DEF)), fn($x) => $x > 0));
+    $v = array_map(fn($x) => min($x, 1000), array_slice($v, 0, 14));
+    return $v ?: array_map('intval', explode(',', PT_COIN_DEF));
+}
+/** Giá trị 1 xu (đơn vị nhỏ nhất của tiền tệ panel). Để trống → gói tháng rẻ nhất cần 300 xu */
+function ptCoinValue(): int {
+    if (($v = (int)ptCfg('pt_coin_value')) > 0) return $v;
+    $min = null;
+    foreach (ptPlans() as $p) if (!empty($p['show']) && ($x = $p['prices']['month'] ?? null) !== null && $x > 0) $min = $min === null ? $x : min($min, $x);
+    return max(1, (int)ceil(($min ?? 300 * 100) / PT_COIN_PLAN_DEF));
+}
+/** Số xu để mua gói theo chu kỳ (giá gốc, không giảm giá / không trừ gói cũ) */
+function ptCoinCost(array $plan, string $period): ?int {
+    if (!isset(PT_PERIODS[$period])) return null;
+    $price = $plan['prices'][$period] ?? null;
+    return ($price === null || $price <= 0) ? null : (int)ceil($price / ptCoinValue());
+}
+function ptCoinAdd(int $acc, int $delta, string $reason): int {
+    db()->prepare('UPDATE pt_accounts SET coins = coins + ? WHERE id = ?')->execute([$delta, $acc]);
+    $b = (int)db()->query('SELECT coins FROM pt_accounts WHERE id = ' . $acc)->fetchColumn();
+    db()->prepare('INSERT INTO pt_coin_log (account_id, delta, balance, reason, created_at) VALUES (?,?,?,?,?)')->execute([$acc, $delta, $b, mb_substr($reason, 0, 120), lnow()]);
+    return $b;
+}
+/** Mua gói bằng xu: trừ xu trước (chỉ khi đủ), kích hoạt gói giá 0 — lỗi thì hoàn xu */
+function ptBuyCoins(array $a, int $planId, string $period): array {
+    if (!ptCheckinOn()) fail('Xu điểm danh đang tắt.', 403);
+    $plan = ptPlan($planId); if (!$plan || !$plan['show']) fail('Không có gói này.', 404);
+    $cost = ptCoinCost($plan, $period); if ($cost === null) fail('Gói này không đổi được bằng xu theo chu kỳ đã chọn.');
+    $u = db()->prepare('UPDATE pt_accounts SET coins = coins - ? WHERE id = ? AND coins >= ?'); $u->execute([$cost, $a['id'], $cost]);
+    if ($u->rowCount() !== 1) fail('Chưa đủ xu — cần ' . $cost . ' xu.', 402);
+    try { $o = ptBuy((int)$a['id'], $planId, $period, 'coins', null, false, 1, 0); }
+    catch (\Throwable $e) { db()->prepare('UPDATE pt_accounts SET coins = coins + ? WHERE id = ?')->execute([$cost, $a['id']]); throw $e; }
+    $b = (int)db()->query('SELECT coins FROM pt_accounts WHERE id = ' . (int)$a['id'])->fetchColumn();
+    db()->prepare('INSERT INTO pt_coin_log (account_id, delta, balance, reason, created_at) VALUES (?,?,?,?,?)')->execute([$a['id'], -$cost, $b, mb_substr("Đổi gói {$plan['name']} (#{$o['trade_no']})", 0, 120), lnow()]);
+    return $o + ['coins_spent' => $cost, 'coins' => $b];
+}
 function ptCheckinMb(): array {
     $v = array_values(array_filter(array_map('intval', preg_split('/[\s,;]+/', ptCfg('pt_checkin_mb') ?: PT_CHECKIN_DEF)), fn($x) => $x > 0));
     $v = array_map(fn($x) => min($x, 102400), array_slice($v, 0, 14));
@@ -101,17 +141,16 @@ function ptCheckinState(array $a): array {
     $today = ptToday();
     $done = $last && $last['day'] === $today;
     $streak = $last ? (int)$last['streak'] : 0;   // chuỗi còn sống nếu điểm danh hôm qua hoặc hôm nay
-    $mb = ptCheckinMb(); $n = count($mb);
+    $mb = ptCheckinCoins(); $n = count($mb);   // 2.56: thưởng là xu (không còn cộng MB)
     $tier = ptTierOf($a);
     $nextIdx = $done ? $streak % $n : $streak % $n;   // vị trí (0..n-1) của lần điểm danh kế tiếp
     $doneInCycle = $done ? (($streak - 1) % $n) + 1 : $streak % $n;   // số ô đã tick trong vòng hiện tại
-    $px = null; if (!empty($a['px_user_id'])) { $q = db()->prepare('SELECT expired_at, transfer_enable FROM px_users WHERE id = ?'); $q->execute([(int)$a['px_user_id']]); $px = $q->fetch() ?: null; }
-    $reason = null;
-    if (!$px || empty($a['plan_id'])) $reason = 'Cần có gói đang dùng để nhận thưởng dung lượng.';
-    elseif (!empty($px['expired_at']) && strtotime($px['expired_at'] . ' UTC') < time()) $reason = 'Gói đã hết hạn — gia hạn để nhận thưởng.';
-    elseif ((int)$px['transfer_enable'] === 0) $reason = 'Gói không giới hạn dung lượng — không cần thưởng thêm.';
-    return ['on' => ptCheckinOn(), 'done' => $done, 'streak' => $streak, 'cycle' => $mb, 'mult' => $tier['ck'],
-        'ticked' => $doneInCycle, 'next_day' => $nextIdx + 1, 'next_mb' => (int)round($mb[$nextIdx] * $tier['ck']), 'blocked' => $reason];
+    $coins = (int)(db()->query('SELECT coins FROM pt_accounts WHERE id = ' . (int)$a['id'])->fetchColumn() ?: 0);
+    $cheap = null;   // gói đổi được rẻ nhất để khách thấy mục tiêu
+    foreach (ptPlans() as $p) if (!empty($p['show']) && ($c = ptCoinCost($p, 'month')) !== null && ($cheap === null || $c < $cheap['cost'])) $cheap = ['name' => $p['name'], 'cost' => $c];
+    $mult = max(0, (float)$tier['ck']);
+    return ['on' => ptCheckinOn(), 'done' => $done, 'streak' => $streak, 'cycle' => $mb, 'mult' => $mult, 'unit' => 'coin', 'coins' => $coins, 'goal' => $cheap,
+        'ticked' => $doneInCycle, 'next_day' => $nextIdx + 1, 'next_mb' => max(1, (int)floor($mb[$nextIdx] * $mult)), 'blocked' => null];
 }
 function ptCheckin(array $a): array {
     if (!ptCheckinOn()) fail('Điểm danh đang tắt.', 403);
@@ -119,21 +158,19 @@ function ptCheckin(array $a): array {
     if ($st['done']) fail('Hôm nay bạn đã điểm danh rồi — quay lại vào ngày mai nhé.', 409);
     if ($st['blocked']) fail($st['blocked'], 400);
     $tier = ptTierOf($a);
-    $mb = $st['next_mb']; $bytes = $mb * 1048576;
+    $coin = $st['next_mb'];
     $pdo = db(); $pdo->beginTransaction();
     try {
-        $pdo->prepare('INSERT INTO pt_checkins (account_id, day, streak, reward_bytes, tier, created_at) VALUES (?,?,?,?,?,?)')
-            ->execute([$a['id'], ptToday(), $st['streak'] + 1, $bytes, $tier['name'] ?: null, lnow()]);
-        $u = $pdo->prepare('UPDATE px_users SET transfer_enable = transfer_enable + ?, updated_at = ? WHERE id = ? AND transfer_enable > 0');
-        $u->execute([$bytes, lnow(), (int)$a['px_user_id']]);
-        if ($u->rowCount() !== 1) throw new RuntimeException('no-px');
+        $pdo->prepare('INSERT INTO pt_checkins (account_id, day, streak, reward_bytes, coins, tier, created_at) VALUES (?,?,?,?,?,?,?)')
+            ->execute([$a['id'], ptToday(), $st['streak'] + 1, 0, $coin, $tier['name'] ?: null, lnow()]);
+        $bal = ptCoinAdd((int)$a['id'], $coin, 'Điểm danh ngày ' . $st['next_day']);
         $pdo->commit();
     } catch (\Illuminate\Database\QueryException|PDOException $e) {
         $pdo->rollBack();
         if (str_contains(strtolower($e->getMessage()), 'unique') || str_contains($e->getMessage(), '23000')) fail('Hôm nay bạn đã điểm danh rồi — quay lại vào ngày mai nhé.', 409);
         throw $e;
-    } catch (RuntimeException $e) { $pdo->rollBack(); fail('Cần có gói đang dùng để nhận thưởng dung lượng.', 400); }
-    return ['mb' => $mb, 'day' => $st['next_day'], 'streak' => $st['streak'] + 1];
+    }
+    return ['coins' => $coin, 'balance' => $bal, 'day' => $st['next_day'], 'streak' => $st['streak'] + 1];
 }
 
 /** Dữ liệu cho thẻ "Cấp độ & điểm danh" ở trang chủ */
