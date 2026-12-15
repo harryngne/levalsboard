@@ -223,7 +223,7 @@ class ThemePackageService
                 $this->writeRawSetting(self::STANDALONE_KEY, '');
                 $this->writeRawSetting(self::ACTIVE_PORTAL_KEY, $code);
 
-                if (!empty($savedUi['accent']) && preg_match('/^#[0-9a-fA-F]{6}$/', (string)$savedUi['accent'])) {
+                if (!empty($savedUi['accent']) && preg_match('/^#[0-9a-fA-F]{6}$/D', (string)$savedUi['accent'])) {
                     $this->writeRawSetting('pt_accent', (string)$savedUi['accent']);
                 }
             }
@@ -272,7 +272,7 @@ class ThemePackageService
         }
 
         foreach ($values as $k => $v) {
-            if (!is_string($k) || !preg_match('/^[a-zA-Z0-9_-]{1,64}$/', $k)) {
+            if (!is_string($k) || !preg_match('/^[a-zA-Z0-9_-]{1,64}$/D', $k)) {
                 continue;
             }
             if (isset($schemaByKey[$k])) {
@@ -292,7 +292,7 @@ class ThemePackageService
                 $portalSync = $this->extractConfigOverridesForPortal($cleanValues);
                 if (!empty($portalSync)) {
                     $savedUi = $this->themeService->save($portalSync);
-                    if (!empty($savedUi['accent']) && preg_match('/^#[0-9a-fA-F]{6}$/', (string)$savedUi['accent'])) {
+                    if (!empty($savedUi['accent']) && preg_match('/^#[0-9a-fA-F]{6}$/D', (string)$savedUi['accent'])) {
                         $this->writeRawSetting('pt_accent', (string)$savedUi['accent']);
                     }
                 }
@@ -692,7 +692,7 @@ class ThemePackageService
         }
 
         $rawUpdateUrl = trim((string)($meta['update_url'] ?? ''));
-        $updateUrl = str_starts_with(strtolower($rawUpdateUrl), 'https://') || preg_match('#^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(@[A-Za-z0-9_./-]+)?$#', $rawUpdateUrl)
+        $updateUrl = str_starts_with(strtolower($rawUpdateUrl), 'https://') || preg_match('#^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(@[A-Za-z0-9_./-]+)?$#D', $rawUpdateUrl)
             ? mb_substr($rawUpdateUrl, 0, 300)
             : '';
 
@@ -775,7 +775,7 @@ class ThemePackageService
     public function deleteTheme(string $code): void
     {
         $code = strtolower(trim($code));
-        if (!preg_match('/^[a-z][a-z0-9_-]{1,48}$/', $code)) {
+        if (!preg_match('/^[a-z][a-z0-9_-]{1,48}$/D', $code)) {
             throw new InvalidArgumentException('Mã gói giao diện không hợp lệ.');
         }
 
@@ -964,7 +964,7 @@ class ThemePackageService
             if (!is_array($manifest)) {
                 continue;
             }
-            $code = preg_match('/^[a-z][a-z0-9_-]{1,48}$/', $entry)
+            $code = preg_match('/^[a-z][a-z0-9_-]{1,48}$/D', $entry)
                 ? strtolower($entry)
                 : $this->deriveThemeCode($manifest, $entry);
 
@@ -1091,7 +1091,7 @@ class ThemePackageService
                 $label = (string)($field['label'] ?? Str::headline($fieldKey));
             }
 
-            if ($fieldKey === '' || !preg_match('/^[a-zA-Z0-9_-]{1,64}$/', $fieldKey)) {
+            if ($fieldKey === '' || !preg_match('/^[a-zA-Z0-9_-]{1,64}$/D', $fieldKey)) {
                 continue;
             }
 
@@ -1208,7 +1208,7 @@ class ThemePackageService
             if ($s === '') {
                 return '';
             }
-            return preg_match('/^#[0-9a-fA-F]{6}$/', $s) ? $s : (string)($field['default'] ?? '');
+            return preg_match('/^#[0-9a-fA-F]{6}$/D', $s) ? $s : (string)($field['default'] ?? '');
         }
         if ($type === 'select' && !empty($field['options']) && is_array($field['options'])) {
             $s = trim((string)($val ?? ''));
@@ -1310,13 +1310,13 @@ class ThemePackageService
         $sync = [];
 
         $pri = trim((string)($configValues['primary_color'] ?? $configValues['accent'] ?? ''));
-        if ($pri !== '' && preg_match('/^#[0-9a-fA-F]{6}$/', $pri)) {
+        if ($pri !== '' && preg_match('/^#[0-9a-fA-F]{6}$/D', $pri)) {
             $sync['accent'] = $pri;
         }
 
         if (array_key_exists('secondary_color', $configValues) || array_key_exists('accent_secondary', $configValues)) {
             $sec = trim((string)($configValues['secondary_color'] ?? $configValues['accent_secondary'] ?? ''));
-            if ($sec === '' || preg_match('/^#[0-9a-fA-F]{6}$/', $sec)) {
+            if ($sec === '' || preg_match('/^#[0-9a-fA-F]{6}$/D', $sec)) {
                 $sync['accent_secondary'] = $sec;
             }
         }
@@ -1359,7 +1359,7 @@ class ThemePackageService
         $sync = [];
 
         $heroAcc = trim((string)($configValues['hero_accent'] ?? ''));
-        if ($heroAcc !== '' && preg_match('/^#[0-9a-fA-F]{6}$/', $heroAcc)) {
+        if ($heroAcc !== '' && preg_match('/^#[0-9a-fA-F]{6}$/D', $heroAcc)) {
             $sync['hero_accent'] = $heroAcc;
         }
 
@@ -1396,13 +1396,13 @@ class ThemePackageService
     protected function resolveDownloadUrl(string $rawUrl): string
     {
         // 1. Shorthand owner/repo hoặc owner/repo@branch
-        if (preg_match('#^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:@([A-Za-z0-9_./-]+))?$#', $rawUrl, $m)) {
+        if (preg_match('#^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:@([A-Za-z0-9_./-]+))?$#D', $rawUrl, $m)) {
             return $this->resolveGithubRepoZipUrl($m[1], $m[2], $m[3] ?? '');
         }
 
         // 2. URL trang kho GitHub https://github.com/owner/repo hoặc /tree/branch (không phải link .zip trực tiếp)
         if (
-            preg_match('#^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:/tree/([A-Za-z0-9_./-]+))?/?$#i', $rawUrl, $m) &&
+            preg_match('#^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:/tree/([A-Za-z0-9_./-]+))?/?$#iD', $rawUrl, $m) &&
             !str_ends_with(strtolower($rawUrl), '.zip')
         ) {
             return $this->resolveGithubRepoZipUrl($m[1], $m[2], $m[3] ?? '');
@@ -1732,7 +1732,7 @@ class ThemePackageService
         $colors = [];
         foreach (array_slice(array_values($raw), 0, 3) as $idx => $c) {
             $cs = trim((string)$c);
-            $colors[] = preg_match('/^#[0-9a-fA-F]{6}$/', $cs) ? $cs : $defaults[$idx];
+            $colors[] = preg_match('/^#[0-9a-fA-F]{6}$/D', $cs) ? $cs : $defaults[$idx];
         }
         while (count($colors) < 3) {
             $colors[] = $defaults[count($colors)];
@@ -1755,7 +1755,7 @@ class ThemePackageService
             $rel = ltrim($explicit, '/');
             if (
                 !str_contains($rel, '..') &&
-                preg_match('/^[A-Za-z0-9._\/-]+\.(png|webp|jpg|jpeg|svg|gif)$/i', $rel) &&
+                preg_match('/^[A-Za-z0-9._\/-]+\.(png|webp|jpg|jpeg|svg|gif)$/iD', $rel) &&
                 is_file($themeDir . '/' . $rel)
             ) {
                 return '/theme/' . $code . '/' . $rel;

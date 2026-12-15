@@ -35,7 +35,7 @@ function ptAssetUrl(string $kind): string {
     if (str_starts_with($v, 'url:')) {
         $u = substr($v, 4);
         // 2.3.1: ảnh có sẵn trong /brand/ của web → thêm ?v=<mã nội dung> để Cloudflare / trình duyệt lấy bản mới khi file đổi
-        if (!str_contains($u, '?') && preg_match('#^(?:https?://[^/]+)?(/brand/[A-Za-z0-9._-]+)$#', $u, $m) && is_file($f = public_path($m[1]))) $u .= '?v=' . substr(md5_file($f), 0, 8);
+        if (!str_contains($u, '?') && preg_match('#^(?:https?://[^/]+)?(/brand/[A-Za-z0-9._-]+)$#D', $u, $m) && is_file($f = public_path($m[1]))) $u .= '?v=' . substr(md5_file($f), 0, 8);
         return $u;
     }
     return '';
@@ -43,7 +43,7 @@ function ptAssetUrl(string $kind): string {
 /** Xoá file ảnh đã tải lên của một setting (khi thay / bỏ) */
 function ptAssetDrop(string $setting): void {
     $v = ptCfg($setting); $f = str_starts_with($v, 'upload:') ? substr($v, 7) : '';
-    if ($f !== '' && preg_match('/^(logo|favicon|og|mqr|banner)-[a-f0-9]{16}\.(jpg|png|webp|ico)$/', $f)) @unlink(ptBgDir() . '/' . $f);
+    if ($f !== '' && preg_match('/^(logo|favicon|og|mqr|banner)-[a-f0-9]{16}\.(jpg|png|webp|ico)$/D', $f)) @unlink(ptBgDir() . '/' . $f);
 }
 /** Kiểm tra + lưu ảnh; thu nhỏ bằng GD nếu có (logo/favicon giữ nền trong suốt → PNG, ảnh chia sẻ → JPEG) */
 function ptAssetSave(string $kind, array $up): string {
@@ -94,7 +94,7 @@ function ptSeoDesc(): string {
     return mb_strlen($d) > 170 ? rtrim(mb_substr($d, 0, 167)) . '…' : $d;
 }
 /** Trang mở khi bấm biểu tượng ứng dụng: đường dẫn hiện tại của cổng khách ("/" hoặc "/<đường dẫn cổng>") */
-function ptPwaStart(string $p): string { return preg_match('#^/[A-Za-z0-9._-]{0,40}$#', $p) ? $p : '/'; }
+function ptPwaStart(string $p): string { return preg_match('#^/[A-Za-z0-9._-]{0,40}$#D', $p) ? $p : '/'; }
 /** Levals AppShell™ (2.32): web app manifest của cổng khách */
 function ptManifest(string $start): array {
     $start = ptPwaStart($start);
@@ -348,7 +348,7 @@ function ptTpl(string $k, array $vars): array {
 /* ---------- Telegram cho quản trị viên ---------- */
 /** Chat nhận báo: Chat ID nhập tay + (như Xboard) tài khoản cổng khách vai trò admin đã liên kết Telegram; $staff = kèm nhân viên hỗ trợ */
 function ptAdminChats(bool $staff = false): array {
-    $ids = array_filter(array_map('trim', explode(',', ptCfg('pt_tg_admins'))), fn($x) => preg_match('/^-?\d{3,20}$/', $x));
+    $ids = array_filter(array_map('trim', explode(',', ptCfg('pt_tg_admins'))), fn($x) => preg_match('/^-?\d{3,20}$/D', $x));
     try {
         $q = db()->query("SELECT tg_id FROM pt_accounts WHERE tg_id IS NOT NULL AND status = 'active' AND role IN ('admin'" . ($staff ? ",'staff'" : '') . ')');
         foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $t) $ids[] = (string)$t;
@@ -387,7 +387,7 @@ function ptTgText(string $k): string {
 /** 11.29.1 (như Xboard): chỉ tài khoản cổng khách vai trò admin (/ staff) đã liên kết Telegram mới dùng được lệnh quản trị.
  *  Chat ID ở ô pt_tg_admins chỉ để NHẬN thông báo — trước đây nó cũng được dùng lệnh, nếu là nhóm thì cả nhóm gọi được /stats, /reply… */
 function ptTgIsAdmin(string $chat, bool $staff = false): bool {
-    if (!preg_match('/^\d{3,20}$/', $chat)) return false;   // chat nhóm / kênh (ID âm) không bao giờ là quản trị
+    if (!preg_match('/^\d{3,20}$/D', $chat)) return false;   // chat nhóm / kênh (ID âm) không bao giờ là quản trị
     $s = db()->prepare("SELECT COUNT(*) FROM pt_accounts WHERE tg_id = ? AND status = 'active' AND role IN ('admin'" . ($staff ? ",'staff'" : '') . ')'); $s->execute([$chat]);
     return (int)$s->fetchColumn() > 0;
 }
@@ -425,20 +425,22 @@ function ptTgBot(array $j): void {
 
     switch ($cmd) {
     case '/start':
-        if (isset($args[0]) && preg_match('/^\w{6,24}$/', $args[0])) { ptTgBindCode($chat, $args[0], $msg); return; }   // liên kết bằng nút trong cổng khách
+        if (isset($args[0]) && preg_match('/^\w{6,24}$/D', $args[0])) { ptTgBindCode($chat, $args[0], $msg); return; }   // liên kết bằng nút trong cổng khách
         $w = ptTgText('pt_tg_start_title') . "\n\n" . ptTgText('pt_tg_start_desc') . "\n\n";
         if ($a) $w .= "✅ Bạn đã liên kết tài khoản: {$a['email']}\n\n" . ptTgText('pt_tg_start_bound');
         else $w .= ptTgText('pt_tg_start_bind') . "\n\n" . ptTgText('pt_tg_start_cmds');
         if (ptCfg('pt_tg_group') !== '') $w .= "\n\n👥 Nhóm thảo luận: " . ptCfg('pt_tg_group');
         if (ptTgIsAdmin($chat)) $w .= "\n\n🛠 Lệnh quản trị: /stats · /reply ID nội dung · /close ID (hoặc trả lời thẳng vào tin báo ticket)";
-        $say($w . "\n\n" . ptTgText('pt_tg_start_footer')); return;
+        $w .= "\n\n" . ptTgText('pt_tg_start_footer');
+        if (function_exists('tgaKeyboard') && $private && ($kb = tgaKeyboard())) { ptTgApi('sendMessage', ['chat_id' => $chat, 'text' => $w, 'disable_web_page_preview' => true, 'reply_markup' => $kb]); return; }   // 2.61: nút mở Mini App
+        $say($w); return;
     case '/bind':
         if (!$priv()) return;
         $url = (string)($args[0] ?? ''); if ($url === '') { $say('Sai tham số — hãy gửi kèm liên kết đăng ký, ví dụ: /bind https://…/s/…'); return; }
         $tok = ''; $pu = parse_url($url);
         if (!empty($pu['query'])) { parse_str($pu['query'], $q); $tok = (string)($q['token'] ?? ''); }
         if ($tok === '' && !empty($pu['path'])) { $pp = explode('/', trim($pu['path'], '/')); $tok = (string)end($pp); }
-        if (!preg_match('/^[a-f0-9]{32}$/', $tok)) { $say('Liên kết đăng ký không hợp lệ'); return; }
+        if (!preg_match('/^[a-f0-9]{32}$/D', $tok)) { $say('Liên kết đăng ký không hợp lệ'); return; }
         $q = db()->prepare('SELECT a.* FROM pt_accounts a JOIN px_users u ON u.id = a.px_user_id WHERE u.token = ?'); $q->execute([$tok]); $acc = $q->fetch();
         if (!$acc) { $say('Không tìm thấy tài khoản'); return; }
         if ($acc['tg_id'] && (string)$acc['tg_id'] !== $chat) { $say('Tài khoản này đã liên kết với một Telegram khác'); return; }
@@ -1004,7 +1006,7 @@ function ptTicketAnswer(array $t, string $who, string $body, bool $close): void 
 /* ---------- Telegram: lệnh của quản trị viên ---------- */
 function ptTgAdminCmd(string $chat, string $text, array $msg): ?string {
     if (!ptTgIsAdmin($chat)) return null;
-    if (preg_match('#^/reply\s+(\d+)\s+(.+)$#s', $text, $m) || preg_match('#^/close\s+(\d+)(?:\s+(.+))?$#s', $text, $m)) {
+    if (preg_match('#^/reply\s+(\d+)\s+(.+)$#sD', $text, $m) || preg_match('#^/close\s+(\d+)(?:\s+(.+))?$#sD', $text, $m)) {
         $s = db()->prepare('SELECT * FROM pt_tickets WHERE id = ?'); $s->execute([(int)$m[1]]); $t = $s->fetch();
         if (!$t) return 'Không có ticket #' . $m[1];
         ptTicketAnswer($t, 'telegram', trim((string)($m[2] ?? '')), str_starts_with($text, '/close'));

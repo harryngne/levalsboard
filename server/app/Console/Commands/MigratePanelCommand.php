@@ -29,7 +29,7 @@ class MigratePanelCommand extends Command
         {--port=3306 : Cổng MySQL nguồn}
         {--database= : Tên CSDL MySQL nguồn (bắt buộc khi driver=mysql)}
         {--username=root : Tài khoản MySQL nguồn}
-        {--password= : Mật khẩu MySQL nguồn}
+        {--password= : Mật khẩu MySQL nguồn (nên dùng biến môi trường SRC_DB_PASSWORD thay cho cờ này)}
         {--socket= : Đường dẫn Unix socket MySQL nguồn (tuỳ chọn, vd /tmp/mysql.sock)}
         {--sqlite= : Đường dẫn file SQLite nguồn (khi chuyển từ Xboard chạy SQLite)}
         {--prefix=v2_ : Tiền tố bảng của Xboard / V2Board (mặc định: v2_)}
@@ -187,7 +187,9 @@ class MigratePanelCommand extends Command
                 ? "mysql:unix_socket={$sock};dbname={$dbName};charset=utf8mb4"
                 : sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', (string)$this->option('host'), (int)$this->option('port'), $dbName);
 
-            return new PDO($dsn, (string)$this->option('username'), (string)$this->option('password'), [
+            // 2.56.2: ưu tiên biến môi trường SRC_DB_PASSWORD — mật khẩu không hiện trong `ps` / lịch sử shell
+            $pass = (string)$this->option('password'); if ($pass === '' && ($env = getenv('SRC_DB_PASSWORD')) !== false) $pass = (string)$env;
+            return new PDO($dsn, (string)$this->option('username'), $pass, [
                 PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
                 PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             ]);
@@ -645,7 +647,7 @@ class MigratePanelCommand extends Command
             $seenEmails[$email] = true;
 
             $uuid = strtolower(trim((string)($r['uuid'] ?? '')));
-            if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $uuid) || isset($seenUuids[$uuid])) {
+            if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/D', $uuid) || isset($seenUuids[$uuid])) {
                 $uuid = pxUuid();
             }
             $seenUuids[$uuid] = true;
@@ -1030,7 +1032,7 @@ class MigratePanelCommand extends Command
         }
         if (!empty($kv['subscribe_path'])) {
             $sp = trim($kv['subscribe_path'], " \t\n\r\0\x0B/");
-            if (preg_match('/^[a-z0-9_-]{1,32}$/', $sp)) {
+            if (preg_match('/^[a-z0-9_-]{1,32}$/D', $sp)) {
                 setSetting('px_sub_path', $sp);
                 $n++;
             }

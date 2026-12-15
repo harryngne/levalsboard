@@ -14,7 +14,7 @@ function pxDdnsState(array $n): array { $s = json_decode((string)($n['ddns_state
 /** Tên miền hợp lệ để DDNS (không phải IP, không trùng tên miền panel / link đăng ký / cổng khách) */
 function pxDdnsHost(array $n): ?string {
     $h = strtolower(trim((string)($n['host'] ?? ''), ". \t"));
-    if ($h === '' || filter_var($h, FILTER_VALIDATE_IP) || str_contains($h, '*') || !preg_match('/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/', $h)) return null;
+    if ($h === '' || filter_var($h, FILTER_VALIDATE_IP) || str_contains($h, '*') || !preg_match('/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/D', $h)) return null;
     $own = [parse_url(pxPanelUrl(), PHP_URL_HOST), function_exists('ptHost') ? ptHost() : null];
     foreach (explode(',', (string)setting('px_sub_url', '')) as $u) $own[] = parse_url(trim($u), PHP_URL_HOST);
     return in_array($h, array_filter(array_map('strtolower', array_filter($own))), true) ? null : $h;

@@ -68,7 +68,7 @@ class PluginManager
             }
 
             $studly = array_shift($segments);
-            if ($studly === '' || !preg_match('/^[A-Za-z][A-Za-z0-9]*$/', $studly)) {
+            if ($studly === '' || !preg_match('/^[A-Za-z][A-Za-z0-9]*$/D', $studly)) {
                 return;
             }
 

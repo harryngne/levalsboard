@@ -84,13 +84,13 @@ class PanelOtaService
         if ($cfgRepo === '') {
             $cfgRepo = trim((string)env('VPN_OTA_REPO', ''));
         }
-        $repo = preg_match('#^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$#', $cfgRepo) ? $cfgRepo : $defaultRepo;
+        $repo = preg_match('#^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$#D', $cfgRepo) ? $cfgRepo : $defaultRepo;
 
         $cfgBranch = trim((string)(function_exists('setting') ? (setting('vpn_ota_branch', '') ?: '') : ''));
         if ($cfgBranch === '') {
             $cfgBranch = trim((string)env('VPN_OTA_BRANCH', 'main'));
         }
-        $branch = preg_match('#^[A-Za-z0-9_./-]{1,64}$#', $cfgBranch) ? $cfgBranch : 'main';
+        $branch = preg_match('#^[A-Za-z0-9_./-]{1,64}$#D', $cfgBranch) ? $cfgBranch : 'main';
 
         $edition = str_ends_with(strtolower($repo), '/levalsboard') ? 'levalsboard' : 'levals-vpn';
         $token = $this->resolveGithubToken();
@@ -125,14 +125,14 @@ class PanelOtaService
         }
         if (array_key_exists('repo', $input)) {
             $r = trim((string)$input['repo']);
-            if ($r !== '' && !preg_match('#^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$#', $r)) {
+            if ($r !== '' && !preg_match('#^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$#D', $r)) {
                 throw new RuntimeException('Tên kho GitHub phải có dạng owner/repo (vd: harryngne/levalsboard).');
             }
             setSetting('vpn_ota_repo', $r);
         }
         if (array_key_exists('branch', $input)) {
             $b = trim((string)$input['branch']);
-            if ($b !== '' && !preg_match('#^[A-Za-z0-9_./-]{1,64}$#', $b)) {
+            if ($b !== '' && !preg_match('#^[A-Za-z0-9_./-]{1,64}$#D', $b)) {
                 throw new RuntimeException('Tên nhánh không hợp lệ.');
             }
             setSetting('vpn_ota_branch', $b ?: 'main');
@@ -261,7 +261,7 @@ class PanelOtaService
         if (self::shellUsable() && ($localGit = $this->findLocalGitRepo($repo))) {
             @exec('timeout 25 git -C ' . escapeshellarg($localGit) . ' fetch -q origin ' . escapeshellarg($branch) . ' 2>/dev/null');
             $sha = trim($this->execCapture('git -C ' . escapeshellarg($localGit) . ' rev-parse ' . escapeshellarg("origin/$branch") . ' 2>/dev/null'));
-            if (preg_match('/^[0-9a-f]{40}$/i', $sha)) {
+            if (preg_match('/^[0-9a-f]{40}$/iD', $sha)) {
                 $ver = trim($this->execCapture('git -C ' . escapeshellarg($localGit) . ' show ' . escapeshellarg("origin/$branch:server/VERSION") . ' 2>/dev/null'));
                 $msg = trim($this->execCapture('git -C ' . escapeshellarg($localGit) . ' log -1 --format=%s ' . escapeshellarg($sha) . ' 2>/dev/null'));
                 $date = trim($this->execCapture('git -C ' . escapeshellarg($localGit) . ' log -1 --format=%cI ' . escapeshellarg($sha) . ' 2>/dev/null'));
@@ -317,7 +317,7 @@ class PanelOtaService
             if ($head === '' && self::shellUsable()) {
                 $head = trim($this->execCapture('git -C ' . escapeshellarg($lg) . ' rev-parse HEAD 2>/dev/null'));
             }
-            if (preg_match('/^[0-9a-f]{40}$/i', $head)) {
+            if (preg_match('/^[0-9a-f]{40}$/iD', $head)) {
                 $curCommit = $head;
             }
         }
@@ -470,7 +470,7 @@ class PanelOtaService
     {
         $this->assertCanRunOta();
         $cleanId = basename(trim($backupId));
-        if (!preg_match('/^backup-[A-Za-z0-9._-]+\.tar\.gz$/', $cleanId)) {
+        if (!preg_match('/^backup-[A-Za-z0-9._-]+\.tar\.gz$/D', $cleanId)) {
             throw new RuntimeException('Mã bản sao lưu không hợp lệ.');
         }
         $file = $this->backupDir() . '/' . $cleanId;
@@ -587,7 +587,7 @@ class PanelOtaService
         if ($headRaw === '') {
             return '';
         }
-        if (preg_match('/^[0-9a-f]{40}$/i', $headRaw)) {
+        if (preg_match('/^[0-9a-f]{40}$/iD', $headRaw)) {
             return strtolower($headRaw);
         }
         if (str_starts_with($headRaw, 'ref:')) {
@@ -595,7 +595,7 @@ class PanelOtaService
             if ($ref !== '' && !str_contains($ref, '..')) {
                 $refFile = $repoDir . '/.git/' . ltrim($ref, '/');
                 $sha = trim((string)@file_get_contents($refFile));
-                if (preg_match('/^[0-9a-f]{40}$/i', $sha)) {
+                if (preg_match('/^[0-9a-f]{40}$/iD', $sha)) {
                     return strtolower($sha);
                 }
                 $packed = (string)@file_get_contents($repoDir . '/.git/packed-refs');
@@ -606,7 +606,7 @@ class PanelOtaService
                             continue;
                         }
                         $parts = preg_split('/\s+/', $line, 2);
-                        if (count($parts) === 2 && $parts[1] === $ref && preg_match('/^[0-9a-f]{40}$/i', $parts[0])) {
+                        if (count($parts) === 2 && $parts[1] === $ref && preg_match('/^[0-9a-f]{40}$/iD', $parts[0])) {
                             return strtolower($parts[0]);
                         }
                     }
@@ -633,7 +633,7 @@ class PanelOtaService
         }
         $req = $this->readJson($p) ?: [];
         @unlink($p);
-        $args = array_values(array_filter((array)($req['args'] ?? []), static fn($a) => is_string($a) && preg_match('/^--(mode=(update|rollback)|force|backup=backup-[A-Za-z0-9._-]+\.tar\.gz)$/', $a)));
+        $args = array_values(array_filter((array)($req['args'] ?? []), static fn($a) => is_string($a) && preg_match('/^--(mode=(update|rollback)|force|backup=backup-[A-Za-z0-9._-]+\.tar\.gz)$/D', $a)));
         if (!self::shellUsable()) {
             $st = $this->readJson($this->statusPath()) ?: [];
             $st['state'] = 'error';

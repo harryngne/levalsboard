@@ -179,7 +179,7 @@ function vpn_dispatch(string $action): never {
             requirePost(); requireAdmin();
             if (!vpnOwner()) fail('Chỉ chủ trang mới đổi được đường dẫn quản trị.', 403);
             $p = strtolower(trim(lstr('path', 40), '/ '));
-            if (!preg_match('/^[a-z0-9][a-z0-9-]{2,39}$/', $p)) fail('Đường dẫn chỉ gồm chữ thường, số, gạch ngang (3–40 ký tự).');
+            if (!preg_match('/^[a-z0-9][a-z0-9-]{2,39}$/D', $p)) fail('Đường dẫn chỉ gồm chữ thường, số, gạch ngang (3–40 ký tự).');
             if ($p === ptPath() || in_array($p, ['api', 'assets', 's', 'up', 'theme', 'icons', 'fonts', 'clients', 'index.html', 'admin.html', 'portal.html'], true)) fail('Đường dẫn này đã được dùng.');
             setSetting('admin_path', $p); adminLog('admin_path', $p);
             out(['ok' => true, 'path' => $p]);
@@ -328,4 +328,9 @@ require_once __DIR__ . '/Legacy/portal_ops.php';
 require_once __DIR__ . '/Legacy/portal_guard.php';
 require_once __DIR__ . '/Legacy/portal_mind.php';
 require_once __DIR__ . '/Legacy/portal_insight.php';
+require_once __DIR__ . '/Legacy/portal_net.php';
+require_once __DIR__ . '/Legacy/portal_fleet.php';   // 2.59: cập nhật cuốn chiếu, đo băng thông, tự sửa qua SSH, AI luật / chẩn đoán / giá / kiểu chặn   // 2.58: nhà mạng (ASN), bug host theo nhà mạng, khách tự đo node
+require_once __DIR__ . '/Legacy/portal_geo.php';   // 2.60: chặn kết nối theo quốc gia (levals-node ≥ 0.66)
+require_once __DIR__ . '/Legacy/portal_agent.php';   // 2.60: đại lý
+require_once __DIR__ . '/Legacy/portal_growth.php';   // 2.61: flash sale, Telegram Mini App, giữ chân & LTV
 require_once __DIR__ . '/Legacy/portal_auto.php';   // 2.54: AI Autopilot, tự trả lời khách, tự thuê VPS, giữ khách & chống gian lận, node 0.63   // 2.47: so sánh node / khách dùng bất thường / báo cáo tháng   // 2.39: IP whitelist / API token / duyệt / sao lưu / khởi động lại node / scheduler   // 2.38: dashboard / node health / logs / AI Agent / tự động hoá   // 2.37: AuditGuard / lịch sử đăng nhập / báo cáo / phân quyền

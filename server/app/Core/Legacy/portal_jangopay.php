@@ -52,7 +52,7 @@ function ptJpToken(): string {
 /** Danh sách code:chain khách được trả (trống = mọi tài sản JangoPay hỗ trợ) */
 function ptJpAssets(): array {
     $o = [];
-    foreach (preg_split('/[\s,;]+/', strtoupper(ptCfg('pt_jp_assets'))) as $x) if (preg_match('/^([A-Z0-9]{2,10}):([A-Z0-9_-]{2,20})$/', $x, $m)) $o[] = $m[1] . ':' . strtolower($m[2]);
+    foreach (preg_split('/[\s,;]+/', strtoupper(ptCfg('pt_jp_assets'))) as $x) if (preg_match('/^([A-Z0-9]{2,10}):([A-Z0-9_-]{2,20})$/D', $x, $m)) $o[] = $m[1] . ':' . strtolower($m[2]);
     return array_values(array_unique($o));
 }
 
@@ -70,7 +70,7 @@ function ptJpCreate(array $t): array {
     catch (RuntimeException $e) { error_log('[pay] jangopay create ' . $e->getMessage()); fail('Không tạo được hoá đơn JangoPay — ' . $e->getMessage(), 502); }
     $inv = is_array($j['invoice'] ?? null) ? $j['invoice'] : (is_array($j['data']['invoice'] ?? null) ? $j['data']['invoice'] : []);
     $id = (string)($inv['invoice_id'] ?? $inv['invoiceId'] ?? '');
-    if (!preg_match('/^[A-Za-z0-9_-]{4,100}$/', $id)) { error_log('[pay] jangopay create: thiếu invoice_id ' . mb_substr(json_encode($j), 0, 300)); fail('JangoPay không trả mã hoá đơn.', 502); }
+    if (!preg_match('/^[A-Za-z0-9_-]{4,100}$/D', $id)) { error_log('[pay] jangopay create: thiếu invoice_id ' . mb_substr(json_encode($j), 0, 300)); fail('JangoPay không trả mã hoá đơn.', 502); }
     return [PT_JP_PAY . rawurlencode($id), $id];
 }
 
@@ -157,7 +157,7 @@ function ptJpHook(string $raw): never {
     if (!$ev || $ev['_event'] !== $evh) ptHookDeny('jangopay', 'signature', 400, ['error' => 'decrypt']);
     if ($evh !== 'payment.completed') ptHookOut(['ok' => true]);   // payout.completed… không dùng
     $invId = (string)($ev['invoice_id'] ?? ''); $code = (string)($ev['order_id'] ?? '');
-    if (!preg_match('/^[A-Za-z0-9_-]{4,100}$/', $invId)) ptHookOut(['ok' => true]);
+    if (!preg_match('/^[A-Za-z0-9_-]{4,100}$/D', $invId)) ptHookOut(['ok' => true]);
     $s = db()->prepare("SELECT * FROM pt_topups WHERE ext_id = ? AND method = 'jangopay'"); $s->execute([$invId]); $t = $s->fetch();
     if (!$t || ($code !== '' && $code !== $t['code'])) ptHookOut(['ok' => true, 'note' => 'unknown invoice']);
     if (strtolower((string)($ev['invoice_status'] ?? '')) !== 'paid') ptHookOut(['ok' => true, 'note' => 'partial']);   // trả một phần: chờ trả đủ
@@ -165,7 +165,7 @@ function ptJpHook(string $raw): never {
     try {
         $inv = ptJpInvoice($invId);
         $txn = (string)($ev['txn_id'] ?? '');
-        if ($txn !== '' && preg_match('/^[A-Za-z0-9_-]{4,100}$/', $txn)) {
+        if ($txn !== '' && preg_match('/^[A-Za-z0-9_-]{4,100}$/D', $txn)) {
             $tj = ptJpCall('/api/v1/invoice/transaction/' . rawurlencode($txn)); $tr = ptJpSnake(is_array($tj['transaction'] ?? null) ? $tj['transaction'] : []);
             if ((string)($tr['invoice_id'] ?? $invId) !== $invId || strtolower((string)($tr['status'] ?? '')) !== 'settled') ptHookOut(['ok' => true, 'note' => 'txn not settled']);
         }

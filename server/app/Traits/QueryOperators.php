@@ -83,7 +83,7 @@ trait QueryOperators
      */
     private static function isSafeFilterColumn(string $column): bool
     {
-        return $column !== '' && preg_match('/^[a-zA-Z_][a-zA-Z0-9_.]*$/', $column) === 1;
+        return $column !== '' && preg_match('/^[a-zA-Z_][a-zA-Z0-9_.]*$/D', $column) === 1;
     }
 
     /**

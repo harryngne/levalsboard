@@ -336,7 +336,7 @@ class PluginConfigService
                     $incoming = $incoming['value'];
                 }
                 // Nếu là trường mật khẩu và người dùng gửi chuỗi mặt nạ '********' thì giữ nguyên mật khẩu cũ đã lưu
-                if ($spec['type'] === 'password' && is_string($incoming) && preg_match('/^\*{6,}$/', $incoming) && isset($existingSaved[$key])) {
+                if ($spec['type'] === 'password' && is_string($incoming) && preg_match('/^\*{6,}$/D', $incoming) && isset($existingSaved[$key])) {
                     $toStore[$key] = $existingSaved[$key];
                     continue;
                 }

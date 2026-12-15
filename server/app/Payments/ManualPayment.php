@@ -73,7 +73,7 @@ class ManualPayment extends AbstractGateway
             $bankInfo = function_exists('ptBankFind') ? ptBankFind($bankRaw) : null;
             $holder = function_exists('ptAccName') ? ptAccName($holderRaw) : strtoupper($holderRaw);
 
-            if ($qr === '' && $cur === 'VND' && is_array($bankInfo) && preg_match('/^\d{6,20}$/', $acc) === 1) {
+            if ($qr === '' && $cur === 'VND' && is_array($bankInfo) && preg_match('/^\d{6,20}$/D', $acc) === 1) {
                 $qr = 'https://img.vietqr.io/image/'
                     . rawurlencode((string) $bankInfo['bin']) . '-' . rawurlencode($acc) . '-compact2.png'
                     . '?amount=' . $majorAmount

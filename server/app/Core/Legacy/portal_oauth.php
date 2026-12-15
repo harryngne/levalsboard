@@ -79,7 +79,7 @@ function ptOauthStart(string $p): never {
     $pend = array_filter((array)($_SESSION['pt_oa'] ?? []), fn($x) => is_array($x) && ($x['exp'] ?? 0) > time());
     $pend = array_slice($pend, -4, 4, true);   // tối đa 5 lượt đang chờ (nhiều tab)
     $pend[$state] = ['p' => $p, 'v' => $verifier, 'i' => $intent, 'acc' => $acc, 'inv' => mb_substr(strtoupper(trim((string)($_GET['invite'] ?? ''))), 0, 32),
-        'next' => preg_match('#^[a-z][a-z0-9/_-]{0,40}$#', (string)($_GET['next'] ?? '')) ? (string)$_GET['next'] : '', 'exp' => time() + PT_OAUTH_TTL];
+        'next' => preg_match('#^[a-z][a-z0-9/_-]{0,40}$#D', (string)($_GET['next'] ?? '')) ? (string)$_GET['next'] : '', 'exp' => time() + PT_OAUTH_TTL];
     $_SESSION['pt_oa'] = $pend;
     $q = ['client_id' => ptOauthId($p), 'redirect_uri' => ptOauthCallback($p), 'response_type' => 'code', 'state' => $state];
     if ($d['scope'] !== '') $q['scope'] = $d['scope'];
@@ -182,7 +182,7 @@ function ptOauthCallbackRun(string $p): never {
     $defs = ptOauthDefs(); if (!isset($defs[$p]) || !ptOn()) abort(404);
     $GLOBALS['pt_oa_back'] = 'login';
     $state = (string)($_GET['state'] ?? ''); $pend = (array)($_SESSION['pt_oa'] ?? []);
-    $c = preg_match('/^[a-f0-9]{32}$/', $state) && isset($pend[$state]) && is_array($pend[$state]) ? $pend[$state] : null;
+    $c = preg_match('/^[a-f0-9]{32}$/D', $state) && isset($pend[$state]) && is_array($pend[$state]) ? $pend[$state] : null;
     if ($c) { unset($pend[$state]); $_SESSION['pt_oa'] = $pend; }   // state dùng một lần
     if (!$c || ($c['p'] ?? '') !== $p || ($c['exp'] ?? 0) < time()) ptOauthBack('Phiên đăng nhập đã hết hạn hoặc không hợp lệ — thử lại.');
     $back = $c['i'] === 'bind' ? 'profile?tab=security' : 'login'; $GLOBALS['pt_oa_back'] = $back;

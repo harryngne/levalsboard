@@ -124,7 +124,7 @@ class Surge extends AbstractProtocol
         if (is_array($alpn)) $alpn = implode(',', array_filter($alpn));
         if ($alpn) $config[] = str_contains((string)$alpn, ',') ? "alpn=\"{$alpn}\"" : "alpn={$alpn}";
         if (data_get($ps, 'tls.allow_insecure')) $config[] = 'skip-cert-verify=true';
-        if ($hop = data_get($server, 'ports')) { if (preg_match('/^[\d,\-]+$/', (string)$hop) && str_contains((string)$hop, '-')) $config[] = 'port-hopping="' . str_replace(',', ';', (string)$hop) . '"'; }
+        if ($hop = data_get($server, 'ports')) { if (preg_match('/^[\d,\-]+$/D', (string)$hop) && str_contains((string)$hop, '-')) $config[] = 'port-hopping="' . str_replace(',', ';', (string)$hop) . '"'; }
         $config[] = 'udp-relay=true';
         return implode(',', $config) . "\r\n";
     }

@@ -17,8 +17,8 @@ function ptAccFilter(array $f): array {
     $w = []; $args = [];
     $q = trim((string)($f['q'] ?? ''));
     if ($q !== '') {
-        if (preg_match('/^[0-9a-f]{8}-[0-9a-f-]{27}$/i', $q)) { $w[] = 'u.uuid = ?'; $args[] = strtolower($q); }
-        elseif (preg_match('/^[0-9a-f]{32}$/i', $q)) { $w[] = 'u.token = ?'; $args[] = strtolower($q); }
+        if (preg_match('/^[0-9a-f]{8}-[0-9a-f-]{27}$/iD', $q)) { $w[] = 'u.uuid = ?'; $args[] = strtolower($q); }
+        elseif (preg_match('/^[0-9a-f]{32}$/iD', $q)) { $w[] = 'u.token = ?'; $args[] = strtolower($q); }
         else { $w[] = '(a.email LIKE ? OR a.id = ? OR a.remarks LIKE ?)'; array_push($args, '%' . $q . '%', (int)$q, '%' . $q . '%'); }
     }
     $plan = (string)($f['plan'] ?? '');
@@ -37,7 +37,7 @@ function ptAccFilter(array $f): array {
             $ids = array_keys(ptAliveMap()); $w[] = $ids ? 'a.px_user_id IN (' . implode(',', array_map('intval', $ids)) . ')' : '1 = 0'; break;
         case 'expiring': $w[] = 'u.expired_at > ? AND u.expired_at <= ?'; array_push($args, $now, gmdate('Y-m-d H:i:s', time() + 7 * 86400)); break;
     }
-    $role = (string)($f['role'] ?? ''); if (in_array($role, ['user', 'staff', 'admin'], true)) { $w[] = 'a.role = ?'; $args[] = $role; }
+    $role = (string)($f['role'] ?? ''); if (in_array($role, ['user', 'staff', 'admin', 'agent'], true)) { $w[] = 'a.role = ?'; $args[] = $role; }
     if ((int)($f['parent'] ?? 0) > 0) { $w[] = 'a.parent_id = ?'; $args[] = (int)$f['parent']; }
     if (!empty($f['ids']) && is_array($f['ids'])) { $ids = array_values(array_filter(array_map('intval', $f['ids']))); $w[] = $ids ? 'a.id IN (' . implode(',', $ids) . ')' : '1 = 0'; }
     return [$w ? 'WHERE ' . implode(' AND ', $w) : '', $args];
@@ -56,7 +56,7 @@ function ptAccAdminOut(array $r, array $alive): array {
         'online' => count($ips), 'ips' => $ips, 'last_online_at' => iso($r['u_lo'] ?? null),
         'uuid' => $r['u_uuid'] ?? null, 'sub' => !empty($r['u_tok']) ? pxSubUrl($r['u_tok']) : null,
         'status' => $r['status'], 'ban_reason' => $r['ban_reason'], 'suspension' => function_exists('secSuspendOut') ? secSuspendOut($r) : null, 'inviter' => $r['inviter'], 'telegram' => (bool)$r['tg_id'],
-        'google' => (bool)$r['google_sub'], 'auto_renew' => (bool)$r['auto_renew'], 'withdraw_lock' => (bool)($r['withdraw_lock'] ?? false), 'role' => $r['role'] ?? 'user', 'reg_ip' => $r['reg_ip'] ?? null,
+        'google' => (bool)$r['google_sub'], 'auto_renew' => (bool)$r['auto_renew'], 'withdraw_lock' => (bool)($r['withdraw_lock'] ?? false), 'role' => $r['role'] ?? 'user', 'agent_disc' => ($r['agent_disc'] ?? null) === null ? null : (int)$r['agent_disc'], 'reg_ip' => $r['reg_ip'] ?? null,
         'reset_day' => (int)($r['u_rd'] ?? 0), 'reset_month' => (int)($r['u_rm'] ?? 0), 'addon' => (int)($r['u_addon'] ?? 0),
         'reset_count' => (int)($r['u_rc'] ?? 0), 'next_reset' => $r['u_rd'] ? pxNextReset(['reset_day' => $r['u_rd'], 'reset_month' => $r['u_rm'], 'last_reset_at' => $r['u_lr']]) : null, 'px_user_id' => $pid,
         'last_login_at' => iso($r['last_login_at']), 'created_at' => iso($r['created_at'])];
@@ -284,10 +284,10 @@ function pxDevicesOut(array $u): array {
     $ips = [];
     foreach ($s->fetchAll() as $r) foreach (pxJ($r['ips'], []) as $ip) {
         $ip = (string)$ip;
-        if (preg_match('/^(\d+\.\d+\.\d+\.\d+):\d+$/', $ip, $m) || preg_match('/^\[([0-9a-f:]+)\]:\d+$/i', $ip, $m)) $ip = $m[1];
+        if (preg_match('/^(\d+\.\d+\.\d+\.\d+):\d+$/D', $ip, $m) || preg_match('/^\[([0-9a-f:]+)\]:\d+$/iD', $ip, $m)) $ip = $m[1];
         if (in_array($ip, $blocked, true) || isset($ips[$ip])) continue;
         $l = $byIp[$ip] ?? null;
-        $ips[$ip] = ['ip' => $ip, 'node' => (string)($r['name'] ?? ''), 'node_country' => preg_match('/^[A-Z]{2}$/', strtoupper((string)($r['node_cc'] ?? ''))) ? strtoupper((string)$r['node_cc']) : '', 'country' => pxGeo($ip), 'at' => iso($r['at']), 'app' => $l['app'] ?? null, 'os' => $l['os'] ?? null];
+        $ips[$ip] = ['ip' => $ip, 'node' => (string)($r['name'] ?? ''), 'node_country' => preg_match('/^[A-Z]{2}$/D', strtoupper((string)($r['node_cc'] ?? ''))) ? strtoupper((string)$r['node_cc']) : '', 'country' => pxGeo($ip), 'at' => iso($r['at']), 'app' => $l['app'] ?? null, 'os' => $l['os'] ?? null];
     }
     // 2.1.0: thiết bị không có lần tải link cùng IP (vd đang dùng 4G, còn app cập nhật link qua chính VPN / wifi khác)
     // → đoán bằng lần tải link gần nhất của app chưa khớp thiết bị nào (đánh dấu guess để giao diện ghi "có thể là")

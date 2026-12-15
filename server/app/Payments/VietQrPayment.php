@@ -124,7 +124,7 @@ class VietQrPayment extends AbstractGateway
 
         // Luồng Pay2S: Authorization: Bearer <pt_pay2s_token>
         $pay2sToken = $this->cfg('pt_pay2s_token');
-        if ($pay2sToken !== '' && preg_match('/^Bearer\s+(.+)$/i', $authHeader, $bm) === 1 && hash_equals($pay2sToken, trim($bm[1]))) {
+        if ($pay2sToken !== '' && preg_match('/^Bearer\s+(.+)$/iD', $authHeader, $bm) === 1 && hash_equals($pay2sToken, trim($bm[1]))) {
             $rows = isset($p['transactions']) && is_array($p['transactions']) ? $p['transactions'] : [$p];
             foreach ($rows as $row) {
                 if (!is_array($row) || strtoupper((string) ($row['transferType'] ?? 'IN')) !== 'IN') {

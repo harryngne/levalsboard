@@ -133,7 +133,7 @@ function insAnomList(): array {
 
 /* ======================= 3. Báo cáo tháng ======================= */
 function insMonthly(string $ym): array {
-    if (!preg_match('/^(\d{4})-(\d{2})$/', $ym, $mm) || (int)$mm[2] < 1 || (int)$mm[2] > 12) $ym = gmdate('Y-m');
+    if (!preg_match('/^(\d{4})-(\d{2})$/D', $ym, $mm) || (int)$mm[2] < 1 || (int)$mm[2] > 12) $ym = gmdate('Y-m');
     $from = "$ym-01"; $next = gmdate('Y-m-01', strtotime("$from +1 month UTC"));
     $prevFrom = gmdate('Y-m-01', strtotime("$from -1 month UTC"));
     $pdo = db();
@@ -381,8 +381,8 @@ function insDiagStart(int $nodeId, string $kind, string $target, string $by): ar
     if ($n['parent_id']) fail('Node trung chuyển không chạy levals-node — hãy chẩn đoán trên node cha.');
     $target = trim($target);
     if ($kind !== 'speed') {
-        if ($kind === 'http') { if (!preg_match('#^(https?://)?[A-Za-z0-9.\-\[\]:]+(/[^\s;]*)?$#', $target) || strlen($target) > 300) fail('URL không hợp lệ.'); }
-        elseif (!filter_var($target, FILTER_VALIDATE_IP) && !preg_match('/^(?!-)[A-Za-z0-9-]{1,63}(\.(?!-)[A-Za-z0-9-]{1,63})+$/', $target)) fail('Nhập tên miền hoặc IP (vd google.com, 1.1.1.1).');
+        if ($kind === 'http') { if (!preg_match('#^(https?://)?[A-Za-z0-9.\-\[\]:]+(/[^\s;]*)?$#D', $target) || strlen($target) > 300) fail('URL không hợp lệ.'); }
+        elseif (!filter_var($target, FILTER_VALIDATE_IP) && !preg_match('/^(?!-)[A-Za-z0-9-]{1,63}(\.(?!-)[A-Za-z0-9-]{1,63})+$/D', $target)) fail('Nhập tên miền hoặc IP (vd google.com, 1.1.1.1).');
     }
     $id = bin2hex(random_bytes(8));
     $cmd = $kind === 'speed' ? "speedtest:$id" : "diag:$id:$kind:" . rtrim(strtr(base64_encode($target), '+/', '-_'), '=');
@@ -397,7 +397,7 @@ function insAccessStart(int $nodeId, string $q, int $hours, string $by): array {
     if (!$n || $n['parent_id']) fail('Không có node này (hoặc là node trung chuyển).', 404);
     if (empty($n['access_trail'])) fail('Node này chưa bật ghi nhật ký truy cập — bật trong bảng Kiểm tra node trước.');
     $q = trim($q); $uid = 0; $pdo = db();
-    if (preg_match('/^#?(\d+)$/', $q, $m)) $uid = (int)$m[1];
+    if (preg_match('/^#?(\d+)$/D', $q, $m)) $uid = (int)$m[1];
     else { $x = $pdo->prepare('SELECT px_user_id FROM pt_accounts WHERE email = ?'); $x->execute([strtolower($q)]); $uid = (int)$x->fetchColumn();
         if (!$uid) { $x = $pdo->prepare('SELECT id FROM px_users WHERE name = ?'); $x->execute([$q]); $uid = (int)$x->fetchColumn(); } }
     if ($uid <= 0) fail('Không tìm thấy khách này.', 404);
@@ -412,7 +412,7 @@ function insAccessStart(int $nodeId, string $q, int $hours, string $by): array {
 function insDiagIn(array $node, $list): void {
     if (!is_array($list)) return;
     foreach (array_slice($list, 0, 20) as $r) {
-        if (!is_array($r) || !preg_match('/^[A-Za-z0-9_-]{1,32}$/', (string)($r['id'] ?? ''))) continue;
+        if (!is_array($r) || !preg_match('/^[A-Za-z0-9_-]{1,32}$/D', (string)($r['id'] ?? ''))) continue;
         $k = 'diag:' . $r['id']; $cur = cache()->get($k);
         if (!is_array($cur) || $cur['status'] !== 'pending' || (int)$cur['node_id'] !== (int)$node['id']) continue;
         $out = mb_substr((string)($r['output'] ?? ''), 0, 20000);
@@ -422,7 +422,7 @@ function insDiagIn(array $node, $list): void {
     }
 }
 function insDiagGet(string $id): array {
-    $v = preg_match('/^[a-f0-9]{16}$/', $id) ? cache()->get('diag:' . $id) : null;
+    $v = preg_match('/^[a-f0-9]{16}$/D', $id) ? cache()->get('diag:' . $id) : null;
     if (!is_array($v)) fail('Không còn kết quả này (quá 30 phút).', 404);
     return $v;
 }
@@ -559,7 +559,7 @@ function insPushSubscribe(array $me, array $in): array {
     if (!insEcFromRaw($pub) || strlen($auth) !== 16) fail('Khoá đăng ký thông báo không hợp lệ.');
     $l = array_values(array_filter(insPushSubs(), fn($s) => $s['endpoint'] !== $ep));
     $l[] = ['endpoint' => $ep, 'p256dh' => insB64u($pub), 'auth' => insB64u($auth), 'email' => (string)$me['email'], 'staff' => ($me['role'] ?? '') !== 'admin',
-        'device' => mb_substr(trim((string)($in['device'] ?? '')), 0, 60) ?: 'Thiết bị', 'url' => preg_match('#^/[A-Za-z0-9/_\-]{0,80}$#', (string)($in['url'] ?? '')) ? (string)$in['url'] : '/', 'at' => time(), 'ok_at' => null, 'fails' => 0];
+        'device' => mb_substr(trim((string)($in['device'] ?? '')), 0, 60) ?: 'Thiết bị', 'url' => preg_match('#^/[A-Za-z0-9/_\-]{0,80}$#D', (string)($in['url'] ?? '')) ? (string)$in['url'] : '/', 'at' => time(), 'ok_at' => null, 'fails' => 0];
     if (count(array_filter($l, fn($s) => $s['email'] === $me['email'])) > 10) fail('Mỗi tài khoản tối đa 10 thiết bị.');
     insPushSubsSave(array_slice($l, -60));
     return ['ok' => true];
@@ -696,7 +696,7 @@ function insNodeRevRestore(int $revId, string $actor): array {
     if (!$r) fail('Không còn bản này.', 404);
     $nid = (int)$r['node_id']; $cur = insNodeRow($nid); if (!$cur) fail('Node đã bị xoá.', 404);
     $data = json_decode((string)$r['data'], true) ?: [];
-    $cols = array_values(array_filter(array_keys($data), fn($k) => array_key_exists($k, $cur) && preg_match('/^[a-z_][a-z0-9_]*$/', $k) && !in_array($k, INS_REV_SKIP, true)));
+    $cols = array_values(array_filter(array_keys($data), fn($k) => array_key_exists($k, $cur) && preg_match('/^[a-z_][a-z0-9_]*$/D', $k) && !in_array($k, INS_REV_SKIP, true)));
     if (!$cols) fail('Bản này không có gì để khôi phục.');
     if (!empty($data['parent_id']) && !insNodeRow((int)$data['parent_id'])) fail('Node cha của bản này đã bị xoá — không khôi phục được.');
     $sql = 'UPDATE px_nodes SET ' . implode(', ', array_map(fn($c) => "$c = ?", $cols)) . ', updated_at = ? WHERE id = ?';
@@ -776,7 +776,7 @@ function insSelfCheck(array $a): array {
         $online = !empty($root['last_check_at']) && strtotime($root['last_check_at'] . ' UTC') > time() - $win;
         $host = (string)$n['host']; $port = (int)$n['port'];
         $nodes[] = ['name' => $n['name'], 'country' => strtoupper((string)($n['country'] ?? '')), 'state' => isset($mset[$rid]) ? 'maintenance' : ($online ? 'online' : 'offline'),
-            'probe' => preg_match('/^[A-Za-z0-9.\-:\[\]]+$/', $host) && $port > 0 ? 'https://' . (str_contains($host, ':') && !str_starts_with($host, '[') ? "[$host]" : $host) . ":$port/generate_204" : null];
+            'probe' => preg_match('/^[A-Za-z0-9.\-:\[\]]+$/D', $host) && $port > 0 ? 'https://' . (str_contains($host, ':') && !str_starts_with($host, '[') ? "[$host]" : $host) . ":$port/generate_204" : null];
         if (count($nodes) >= 30) break;
     }
     if (!$nodes) $add('nodes', 'error', 'Gói của bạn chưa có máy chủ nào', 'Liên hệ hỗ trợ.');
@@ -814,7 +814,7 @@ function insTrialBlock(array $a, string $device = ''): ?string {
     return null;
 }
 function insTrialDevice(string $raw): string {
-    return preg_match('/^[A-Za-z0-9-]{16,64}$/', $raw) ? hash('sha256', $raw . '|' . substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 200)) : '';
+    return preg_match('/^[A-Za-z0-9-]{16,64}$/D', $raw) ? hash('sha256', $raw . '|' . substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 200)) : '';
 }
 function insTrialInfo(array $a): array {
     $c = insTrialCfg(); if (!$c['on']) return ['on' => false];
@@ -862,7 +862,7 @@ function insNodeV061(array $n, array $metrics, array &$m): void {
     $tg = function (string $key, string $msg) { if (function_exists('ptAdminTg') && cache()->add($key, 1, 6 * 3600)) ptAdminTg($msg); };
     // Mở khoá dự phòng
     $fo = [];
-    foreach (array_slice((array)($metrics['unlock_failover'] ?? []), 0, 10) as $x) if (is_array($x) && preg_match('/^[a-z]{2,12}$/', (string)($x['service'] ?? '')))
+    foreach (array_slice((array)($metrics['unlock_failover'] ?? []), 0, 10) as $x) if (is_array($x) && preg_match('/^[a-z]{2,12}$/D', (string)($x['service'] ?? '')))
         $fo[(string)$x['service']] = ['tag' => mb_substr((string)($x['tag'] ?? ''), 0, 64), 'since' => (int)($x['since'] ?? 0)];
     $pfo = (array)($prev['unlock_failover'] ?? []);
     $lbl = fn($s) => PX_UNLOCK_LABELS[$s] ?? $s;
@@ -988,7 +988,7 @@ function insTgCallback(array $cq): void {
     if (!insTgOn()) { $edit('Gia hạn qua Telegram đang tắt — mở trang khách để gia hạn.', [[['text' => '🌐 Mở trang khách', 'url' => ptUrl('plans')]]]); return; }
     if ($data === 'rn') { [$t, $kb] = insTgRenewOffer($a); $edit($t, $kb); return; }
     if ($data === 'rnx') { $edit('Đã huỷ.'); return; }
-    if (preg_match('/^rnok:([a-f0-9]{12})$/', $data, $m)) {
+    if (preg_match('/^rnok:([a-f0-9]{12})$/D', $data, $m)) {
         $o = cache()->get('tgrn:' . $m[1]);
         if (!is_array($o) || (int)$o['acc'] !== (int)$a['id']) { $edit('Yêu cầu đã hết hạn — gửi /renew để thử lại.'); return; }
         cache()->forget('tgrn:' . $m[1]);
@@ -1152,7 +1152,8 @@ function insFamOwnerMax(array $a): int {
 }
 function insPxRow(?int $id): ?array { if (!$id) return null; $s = db()->prepare('SELECT * FROM px_users WHERE id = ?'); $s->execute([$id]); return $s->fetch() ?: null; }
 function insFamMembers(int $ownerPx): array {
-    $s = db()->prepare('SELECT u.id px, u.u, u.d, a.id, a.email FROM px_users u LEFT JOIN pt_accounts a ON a.px_user_id = u.id WHERE u.family_of = ? ORDER BY u.id'); $s->execute([$ownerPx]);
+    $cols = insCol('px_users', 'fam_gb') ? ', u.fam_gb, u.fam_devices, u.device_limit' : '';   // 2.58: chia GB / thiết bị cho từng thành viên
+    $s = db()->prepare("SELECT u.id px, u.u, u.d$cols, a.id, a.email FROM px_users u LEFT JOIN pt_accounts a ON a.px_user_id = u.id WHERE u.family_of = ? ORDER BY u.id"); $s->execute([$ownerPx]);
     return $s->fetchAll();
 }
 function insFamilyInfo(array $a): array {
@@ -1160,13 +1161,15 @@ function insFamilyInfo(array $a): array {
     $px = insPxRow((int)($a['px_user_id'] ?? 0));
     if ($px && !empty($px['family_of'])) {
         $o = db()->prepare('SELECT a.email FROM pt_accounts a WHERE a.px_user_id = ?'); $o->execute([(int)$px['family_of']]);
-        return ['role' => 'member', 'owner' => insRefMask((string)$o->fetchColumn())];
+        return ['role' => 'member', 'owner' => insRefMask((string)$o->fetchColumn()), 'cap' => (int)($px['fam_gb'] ?? 0) * 1073741824, 'used' => (int)$px['u'] + (int)$px['d'], 'devices' => (int)$px['device_limit']];
     }
     $max = insFamOwnerMax($a); if (!$max || !$px) return ['role' => 'none'];
     $mem = insFamMembers((int)$px['id']);
     $used = (int)$px['u'] + (int)$px['d'] + array_sum(array_map(fn($r) => (int)$r['u'] + (int)$r['d'], $mem));
     return ['role' => 'owner', 'max' => $max, 'pool' => (int)$px['transfer_enable'], 'used' => $used, 'over' => in_array((int)$px['id'], insFamilyBlocked(), true),
-        'me_used' => (int)$px['u'] + (int)$px['d'], 'members' => array_map(fn($r) => ['id' => (int)$r['id'], 'email' => (string)$r['email'], 'used' => (int)$r['u'] + (int)$r['d']], $mem)];
+        'me_used' => (int)$px['u'] + (int)$px['d'], 'devices' => (int)$px['device_limit'], 'split' => insCol('px_users', 'fam_gb'),
+        'members' => array_map(fn($r) => ['id' => (int)$r['id'], 'email' => (string)$r['email'], 'used' => (int)$r['u'] + (int)$r['d'],
+            'gb' => (int)($r['fam_gb'] ?? 0), 'devices' => (int)($r['device_limit'] ?? 0), 'over' => (int)($r['fam_gb'] ?? 0) > 0 && (int)$r['u'] + (int)$r['d'] >= (int)$r['fam_gb'] * 1073741824], $mem)];
 }
 function insFamilyInvite(array $a): array {
     $info = insFamilyInfo($a); if ($info['role'] !== 'owner') fail('Gói của bạn không có chia sẻ gia đình.');
@@ -1177,7 +1180,7 @@ function insFamilyInvite(array $a): array {
     return ['link' => ptUrl('family?join=' . $tok), 'expires_at' => gmdate('c', time() + 86400)];
 }
 function insFamilyJoin(array $a, string $tok): array {
-    if (!preg_match('/^[a-f0-9]{24}$/', $tok)) fail('Lời mời không hợp lệ.');
+    if (!preg_match('/^[a-f0-9]{24}$/D', $tok)) fail('Lời mời không hợp lệ.');
     $s = db()->prepare('SELECT * FROM pt_family_invites WHERE token = ?'); $s->execute([$tok]); $inv = $s->fetch();
     if (!$inv || $inv['used_by'] || strtotime($inv['expires_at'] . ' UTC') < time()) fail('Lời mời đã hết hạn hoặc đã được dùng.');
     if ((int)$inv['owner_id'] === (int)$a['id']) fail('Đây là lời mời của chính bạn.');
@@ -1195,6 +1198,18 @@ function insFamilyJoin(array $a, string $tok): array {
     if (function_exists('pxUsersBump')) pxUsersBump();
     ptNotify($owner, 'family', 'Thành viên mới trong gói gia đình', insRefMask((string)$a['email']) . ' đã tham gia gói của bạn.', false, true);
     return ['ok' => true];
+}
+/** 2.58: chủ gói chia dung lượng (GB, 0 = dùng chung không giới hạn riêng) và số thiết bị cho từng thành viên */
+function insFamilyLimit(array $a, int $memberAcc, int $gb, int $dev): array {
+    $info = insFamilyInfo($a); if ($info['role'] !== 'owner' || empty($info['split'])) fail('Gói của bạn không có chia sẻ gia đình.');
+    if (!in_array($memberAcc, array_column($info['members'], 'id'), true)) fail('Không phải thành viên của nhóm bạn.', 403);
+    $gb = max(0, min(100000, $gb)); $dev = max(1, min(max(1, (int)$info['devices'] ?: 10), $dev));
+    if ($info['pool'] > 0 && $gb * 1073741824 > $info['pool']) fail('Không thể chia nhiều hơn lưu lượng của gói (' . round($info['pool'] / 1073741824) . ' GB).');
+    $m = ptAcc($memberAcc);
+    db()->prepare('UPDATE px_users SET fam_gb = ?, fam_devices = ?, device_limit = ?, updated_at = ? WHERE id = ? AND family_of = ?')->execute([$gb, $dev, $dev, lnow(), (int)$m['px_user_id'], (int)$a['px_user_id']]);
+    insFamilyTick();
+    if ($m) ptNotify($m, 'family', 'Chủ gói đã đổi phần chia cho bạn', ($gb ? "$gb GB" : 'Dùng chung lưu lượng của nhóm') . " · $dev thiết bị", false, true);
+    return insFamilyInfo($a);
 }
 /** Chủ gói xoá thành viên / thành viên tự rời */
 function insFamilyLeave(int $memberAccId, string $why): void {
@@ -1222,6 +1237,10 @@ function insFamilyTick(): array {
         }
         $used = (int)$op['u'] + (int)$op['d'] + array_sum(array_map(fn($r) => (int)$r['u'] + (int)$r['d'], $mem));
         if ((int)$op['transfer_enable'] > 0 && $used >= (int)$op['transfer_enable']) { $blocked[] = (int)$oid; foreach ($mem as $r) $blocked[] = (int)$r['px']; }
+        foreach ($mem as $r) if ((int)($r['fam_gb'] ?? 0) > 0 && (int)$r['u'] + (int)$r['d'] >= (int)$r['fam_gb'] * 1073741824) $blocked[] = (int)$r['px'];   // 2.58: thành viên hết phần chia riêng
+        $blocked = array_values(array_unique($blocked));
+        foreach ($mem as $r) if ((int)($r['fam_devices'] ?? 0) > 0 && (int)($r['device_limit'] ?? 0) !== (int)$r['fam_devices'])   // gia hạn / đổi gói không ghi đè số thiết bị đã chia
+            db()->prepare('UPDATE px_users SET device_limit = ? WHERE id = ?')->execute([(int)$r['fam_devices'], (int)$r['px']]);
         db()->prepare('UPDATE px_users SET expired_at = ?, group_id = ?, transfer_enable = ?, enabled = ? WHERE family_of = ? AND (COALESCE(expired_at, \'\') <> COALESCE(?, \'\') OR COALESCE(group_id, 0) <> COALESCE(?, 0) OR transfer_enable <> ? OR enabled <> ?)')
             ->execute([$op['expired_at'], $op['group_id'], $op['transfer_enable'], (int)$op['enabled'], $oid, $op['expired_at'], $op['group_id'], $op['transfer_enable'], (int)$op['enabled']]);
     }
@@ -1247,7 +1266,7 @@ function insInvoice(int $orderId, ?int $accId = null): array {
 }
 function insBillingSave(array $a, array $in): array {
     $b = ['name' => mb_substr(trim((string)($in['name'] ?? '')), 0, 120), 'tax_id' => mb_substr(trim((string)($in['tax_id'] ?? '')), 0, 40), 'address' => mb_substr(trim((string)($in['address'] ?? '')), 0, 250)];
-    if ($b['tax_id'] !== '' && !preg_match('/^[A-Za-z0-9.\- ]{4,40}$/', $b['tax_id'])) fail('Mã số thuế không hợp lệ.');
+    if ($b['tax_id'] !== '' && !preg_match('/^[A-Za-z0-9.\- ]{4,40}$/D', $b['tax_id'])) fail('Mã số thuế không hợp lệ.');
     db()->prepare('UPDATE pt_accounts SET billing = ? WHERE id = ?')->execute([json_encode($b, JSON_UNESCAPED_UNICODE), $a['id']]);
     return $b;
 }

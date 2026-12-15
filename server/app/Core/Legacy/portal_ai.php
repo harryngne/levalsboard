@@ -58,13 +58,13 @@ function ptAiListModels(): array {
             }
             break;
         case 'cloudflare':
-            if (!preg_match('/^[a-f0-9]{32}$/', $base)) throw new RuntimeException('Account ID Cloudflare không hợp lệ (32 ký tự hex).');
+            if (!preg_match('/^[a-f0-9]{32}$/D', $base)) throw new RuntimeException('Account ID Cloudflare không hợp lệ (32 ký tự hex).');
             $r = ptHttp('https://api.cloudflare.com/client/v4/accounts/' . $base . '/ai/models/search?task=Text%20Generation&per_page=200', 'GET', null, ['Authorization: Bearer ' . $key], 20);
             if ($r[0] !== 200 || !is_array($r[2]['result'] ?? null)) $bad($r, 'Cloudflare');
             foreach ($r[2]['result'] as $m) { $id = (string)($m['name'] ?? ''); if (str_starts_with($id, '@')) $out[] = [$id, $id, 0]; }
             break;
         case 'bedrock':
-            $reg = $base ?: 'us-east-1'; if (!preg_match('/^[a-z]{2}(-[a-z]+)+-\d$/', $reg)) throw new RuntimeException('Region AWS không hợp lệ.');
+            $reg = $base ?: 'us-east-1'; if (!preg_match('/^[a-z]{2}(-[a-z]+)+-\d$/D', $reg)) throw new RuntimeException('Region AWS không hợp lệ.');
             foreach (["https://bedrock.$reg.amazonaws.com/inference-profiles?maxResults=1000", "https://bedrock.$reg.amazonaws.com/foundation-models?byOutputModality=TEXT"] as $i => $url) {
                 $r = ptHttp($url, 'GET', null, ptAwsSign('GET', $url, $reg, 'bedrock', '', $key, ptCfg('pt_ai_secret')), 20);
                 if ($r[0] !== 200) { if ($i === 0) continue; if (!$out) $bad($r, 'AWS Bedrock'); break; }
@@ -134,7 +134,7 @@ function ptAiChat(string $system, array $msgs, int $maxTokens = 1200): string {
             if ($r[0] !== 200 || !isset($r[2]['content'])) $fail($r, 'Anthropic');
             return trim(implode('', array_map(fn($b) => ($b['type'] ?? '') === 'text' ? (string)$b['text'] : '', (array)$r[2]['content'])));
         case 'google':
-            if (!preg_match('/^[\w.\-]+$/', $model)) throw new RuntimeException('Tên model không hợp lệ.');
+            if (!preg_match('/^[\w.\-]+$/D', $model)) throw new RuntimeException('Tên model không hợp lệ.');
             $r = ptHttp('https://generativelanguage.googleapis.com/v1beta/models/' . $model . ':generateContent', 'POST', $J(['systemInstruction' => ['parts' => [['text' => $system]]],
                 'contents' => array_map(fn($x) => ['role' => $x['role'] === 'assistant' ? 'model' : 'user', 'parts' => [['text' => $x['content']]]], $m), 'generationConfig' => ['maxOutputTokens' => $maxTokens + (preg_match('/^gemini-(2\.5|[3-9])/', $model) ? 8192 : 0)]]),
                 ['Content-Type: application/json', 'x-goog-api-key: ' . $key], 60);
@@ -147,14 +147,14 @@ function ptAiChat(string $system, array $msgs, int $maxTokens = 1200): string {
             $parts = array_filter($parts, fn($x) => empty($x['thought']));   // bỏ phần suy nghĩ nếu có
             return trim(implode('', array_map(fn($x) => (string)($x['text'] ?? ''), $parts)));
         case 'cloudflare':
-            if (!preg_match('/^[a-f0-9]{32}$/', $base)) throw new RuntimeException('Account ID Cloudflare không hợp lệ (32 ký tự hex).');
-            if (!preg_match('#^@[\w.\-/]+$#', $model)) throw new RuntimeException('Tên model Workers AI phải bắt đầu bằng @ (vd @cf/meta/…).');
+            if (!preg_match('/^[a-f0-9]{32}$/D', $base)) throw new RuntimeException('Account ID Cloudflare không hợp lệ (32 ký tự hex).');
+            if (!preg_match('#^@[\w.\-/]+$#D', $model)) throw new RuntimeException('Tên model Workers AI phải bắt đầu bằng @ (vd @cf/meta/…).');
             $r = ptHttp('https://api.cloudflare.com/client/v4/accounts/' . $base . '/ai/run/' . $model, 'POST', $J(['messages' => $oaiMsgs, 'max_tokens' => $maxTokens]),
                 ['Content-Type: application/json', 'Authorization: Bearer ' . $key], 60);
             $t = $r[2]['result']['response'] ?? null; if ($r[0] !== 200 || !is_string($t)) $fail($r, 'Cloudflare');
             return trim($t);
         case 'bedrock':
-            $reg = $base ?: 'us-east-1'; if (!preg_match('/^[a-z]{2}(-[a-z]+)+-\d$/', $reg)) throw new RuntimeException('Region AWS không hợp lệ.');
+            $reg = $base ?: 'us-east-1'; if (!preg_match('/^[a-z]{2}(-[a-z]+)+-\d$/D', $reg)) throw new RuntimeException('Region AWS không hợp lệ.');
             $url = "https://bedrock-runtime.$reg.amazonaws.com/model/" . rawurlencode($model) . '/converse';
             $body = $J(['system' => [['text' => $system]], 'messages' => array_map(fn($x) => ['role' => $x['role'], 'content' => [['text' => $x['content']]]], $m), 'inferenceConfig' => ['maxTokens' => $maxTokens]]);
             $r = ptHttp($url, 'POST', $body, ptAwsSign('POST', $url, $reg, 'bedrock', $body, $key, ptCfg('pt_ai_secret'), ['content-type' => 'application/json']), 60);

@@ -39,12 +39,12 @@ function mindClean($m): ?array {
     $lv = fn($v) => in_array($v, ['ok', 'warn', 'error'], true) ? $v : 'ok';
     $checks = [];
     foreach (array_slice((array)($m['checks'] ?? []), 0, 12) as $c) {
-        if (!is_array($c) || !preg_match('/^[a-z_]{1,16}$/', (string)($c['key'] ?? ''))) continue;
+        if (!is_array($c) || !preg_match('/^[a-z_]{1,16}$/D', (string)($c['key'] ?? ''))) continue;
         $checks[] = ['key' => (string)$c['key'], 'level' => $lv($c['level'] ?? ''), 'msg' => mb_substr((string)($c['msg'] ?? ''), 0, 160), 'value' => round((float)($c['value'] ?? 0), 1)];
     }
     $acts = [];
     foreach (array_slice((array)($m['actions'] ?? []), 0, 10) as $a) {
-        if (!is_array($a) || !preg_match('/^[a-z_]{1,24}$/', (string)($a['act'] ?? ''))) continue;
+        if (!is_array($a) || !preg_match('/^[a-z_]{1,24}$/D', (string)($a['act'] ?? ''))) continue;
         $acts[] = ['at' => max(0, (int)($a['at'] ?? 0)), 'act' => (string)$a['act'], 'reason' => mb_substr((string)($a['reason'] ?? ''), 0, 200), 'by' => mb_substr((string)($a['by'] ?? ''), 0, 40)];
     }
     return ['at' => max(0, (int)($m['at'] ?? 0)), 'checks' => $checks, 'actions' => $acts];

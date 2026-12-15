@@ -71,7 +71,7 @@ function ptMailDeliver(string $to, string $subject, string $text, string $html):
                 ['Content-Type: application/json', 'Authorization: Bearer ' . $key], 20), 'Resend'); return;
         case 'postal':
             $h = preg_replace('#^https?://#', '', rtrim($dom, '/'));
-            if (!preg_match('/^[a-z0-9.-]+\.[a-z]{2,}(:\d+)?$/i', $h)) throw new RuntimeException('Máy chủ Postal không hợp lệ.');
+            if (!preg_match('/^[a-z0-9.-]+\.[a-z]{2,}(:\d+)?$/iD', $h)) throw new RuntimeException('Máy chủ Postal không hợp lệ.');
             $chk(ptHttp('https://' . $h . '/api/v1/send/message', 'POST', $json(['to' => [$to], 'from' => $fromHdr, 'subject' => $subject, 'plain_body' => $text, 'html_body' => $html]),
                 ['Content-Type: application/json', 'X-Server-API-Key: ' . $key], 20), 'Postal', fn($j) => ($j['status'] ?? '') === 'success'); return;
         case 'brevo':
@@ -81,14 +81,14 @@ function ptMailDeliver(string $to, string $subject, string $text, string $html):
             $chk(ptHttp('https://mandrillapp.com/api/1.0/messages/send', 'POST', $json(['key' => $key, 'message' => ['from_email' => $from, 'from_name' => $name, 'to' => [['email' => $to, 'type' => 'to']], 'subject' => $subject, 'text' => $text, 'html' => $html]]),
                 ['Content-Type: application/json'], 20), 'Mailchimp', fn($j) => is_array($j) && isset($j[0]['status']) && in_array($j[0]['status'], ['sent', 'queued', 'scheduled'], true)); return;
         case 'ses':
-            $r = $reg ?: 'us-east-1'; if (!preg_match('/^[a-z]{2}(-[a-z]+)+-\d$/', $r)) throw new RuntimeException('Region SES không hợp lệ.');
+            $r = $reg ?: 'us-east-1'; if (!preg_match('/^[a-z]{2}(-[a-z]+)+-\d$/D', $r)) throw new RuntimeException('Region SES không hợp lệ.');
             $url = "https://email.$r.amazonaws.com/v2/email/outbound-emails";
             $sesFrom = (preg_match('/[^\x20-\x7e]/', $name) ? '=?UTF-8?B?' . base64_encode($name) . '?=' : '"' . str_replace(['"', "\r", "\n"], '', $name) . '"') . ' <' . $from . '>';
             $body = $json(['FromEmailAddress' => $sesFrom, 'Destination' => ['ToAddresses' => [$to]], 'Content' => ['Simple' => ['Subject' => ['Data' => $subject, 'Charset' => 'UTF-8'],
                 'Body' => ['Text' => ['Data' => $text, 'Charset' => 'UTF-8'], 'Html' => ['Data' => $html, 'Charset' => 'UTF-8']]]]]);
             $chk(ptHttp($url, 'POST', $body, ptAwsSign('POST', $url, $r, 'ses', $body, $key, $sec, ['content-type' => 'application/json']), 20), 'Amazon SES'); return;
         case 'alibaba':
-            $r = $reg ?: 'cn-hangzhou'; if (!preg_match('/^[a-z]{2}-[a-z0-9-]+$/', $r)) throw new RuntimeException('Region Alibaba không hợp lệ.');
+            $r = $reg ?: 'cn-hangzhou'; if (!preg_match('/^[a-z]{2}-[a-z0-9-]+$/D', $r)) throw new RuntimeException('Region Alibaba không hợp lệ.');
             $host = $r === 'cn-hangzhou' ? 'dm.aliyuncs.com' : "dm.$r.aliyuncs.com";
             $p = ['Action' => 'SingleSendMail', 'AccountName' => $from, 'ReplyToAddress' => 'false', 'AddressType' => '1', 'ToAddress' => $to, 'FromAlias' => mb_substr($name, 0, 15),
                 'Subject' => $subject, 'HtmlBody' => $html, 'TextBody' => $text, 'Format' => 'JSON', 'Version' => '2015-11-23', 'AccessKeyId' => $key, 'SignatureMethod' => 'HMAC-SHA1',

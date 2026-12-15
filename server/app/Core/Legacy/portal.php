@@ -59,6 +59,9 @@ const PT_SETTINGS = [
     'pt_ref_on' => '0', 'pt_ref_days' => '7', 'pt_ref_gb' => '0', 'pt_tg_renew' => '1', 'pt_ai_ticket_auto' => '1',   // 2.51
     'pt_status_unlock' => '1', 'pt_trial_on' => '0', 'pt_trial_plan' => '', 'pt_trial_hours' => '24', 'pt_trial_gb' => '2', 'pt_trial_ip_max' => '1',   // 2.50
     'pt_levels_on' => '1', 'pt_tiers' => '', 'pt_checkin_on' => '1', 'pt_checkin_mb' => '100,150,200,250,300,400,1024', 'pt_checkin_coins' => '', 'pt_coin_value' => '',
+    'pt_coin_earn' => '0', 'pt_coin_gb' => '0', 'pt_coin_day' => '0',   // 2.60: tích xu khi thanh toán, đổi xu lấy GB / ngày
+    'pt_agent_on' => '0', 'pt_agent_disc' => '20', 'pt_agent_max' => '500',   // 2.60: đại lý
+    'pt_tgapp_on' => '0', 'pt_tgapp_label' => 'Mở cổng',   // 2.61: Telegram Mini App
     'pt_hook_allow' => '',
     // 2.5.0: đăng nhập OAuth (portal_oauth.php) — bật/tắt, Client ID, Client Secret từng nhà cung cấp; GitLab tự host: đổi pt_oa_gitlab_url
     'pt_oa_facebook_on' => '0', 'pt_oa_facebook_id' => '', 'pt_oa_facebook_secret' => '', 'pt_oa_twitter_on' => '0', 'pt_oa_twitter_id' => '', 'pt_oa_twitter_secret' => '', 'pt_oa_linkedin_on' => '0', 'pt_oa_linkedin_id' => '', 'pt_oa_linkedin_secret' => '', 'pt_oa_github_on' => '0', 'pt_oa_github_id' => '', 'pt_oa_github_secret' => '', 'pt_oa_gitlab_on' => '0', 'pt_oa_gitlab_id' => '', 'pt_oa_gitlab_secret' => '', 'pt_oa_bitbucket_on' => '0', 'pt_oa_bitbucket_id' => '', 'pt_oa_bitbucket_secret' => '', 'pt_oa_slack_on' => '0', 'pt_oa_slack_id' => '', 'pt_oa_slack_secret' => '', 'pt_oa_gitlab_url' => 'https://gitlab.com',
@@ -79,7 +82,7 @@ function ptCfg(string $k): string {
     return (string)setting($k, PT_SETTINGS[$k] ?? '');
 }
 function ptOn(): bool { return ptCfg('pt_on') === '1'; }
-function ptPath(): string { $p = strtolower(trim(ptCfg('pt_path'), '/ ')); return preg_match('/^[a-z0-9][a-z0-9._-]{1,39}$/', $p) ? $p : 'portal'; }
+function ptPath(): string { $p = strtolower(trim(ptCfg('pt_path'), '/ ')); return preg_match('/^[a-z0-9][a-z0-9._-]{1,39}$/D', $p) ? $p : 'portal'; }
 function ptHost(): string { return strtolower(trim(ptCfg('pt_host'))); }
 function ptTitle(): string { return ptCfg('pt_title') ?: pxSubName(); }
 function ptCur(): string { $c = strtoupper(ptCfg('pt_currency')); return isset(PT_DEC[$c]) ? $c : 'VND'; }
@@ -102,7 +105,7 @@ function ptVisitorCountry(): ?string {
     if (isLoopback($rem) || !empty($CFG['trust_proxy'])) {
         foreach (['HTTP_CF_IPCOUNTRY', 'HTTP_X_COUNTRY_CODE', 'GEOIP_COUNTRY_CODE'] as $hk) {
             $c = strtoupper(trim((string)($_SERVER[$hk] ?? '')));
-            if (preg_match('/^[A-Z]{2}$/', $c) && !in_array($c, ['XX', 'T1'], true)) return $c;
+            if (preg_match('/^[A-Z]{2}$/D', $c) && !in_array($c, ['XX', 'T1'], true)) return $c;
         }
     }
     return null;
@@ -178,7 +181,7 @@ function ptPassCheck(array $a, string $pass): bool {
     return $ok;
 }
 function ptEmailOk(string $e, bool $newAccount = true): ?string {
-    if (strlen($e) > 190 || !filter_var($e, FILTER_VALIDATE_EMAIL) || !preg_match('/^[^@\s]+@[a-z0-9.-]+\.[a-z]{2,}$/i', $e)) return 'Email không đúng định dạng.';
+    if (strlen($e) > 190 || !filter_var($e, FILTER_VALIDATE_EMAIL) || !preg_match('/^[^@\s]+@[a-z0-9.-]+\.[a-z]{2,}$/iD', $e)) return 'Email không đúng định dạng.';
     if (!$newAccount) return null;   // 11.23: lấy lại mật khẩu → không áp danh sách đuôi / chặn email tạm (như Xboard: email đã đăng ký được bỏ qua)
     $wl = array_values(array_filter(array_map(fn($x) => strtolower(trim($x, " @\t")), explode(',', ptCfg('pt_email_whitelist')))));
     if ($wl && !in_array(substr(strrchr($e, '@'), 1), $wl, true)) return 'Chỉ nhận email: ' . implode(', ', array_map(fn($x) => '@' . $x, $wl)) . '.';
@@ -188,7 +191,7 @@ function ptEmailOk(string $e, bool $newAccount = true): ?string {
 function ptPassOk(string $p): void { if (mb_strlen($p) < 8) fail('Mật khẩu cần ít nhất 8 ký tự.'); if (mb_strlen($p) > 200) fail('Mật khẩu quá dài.'); }
 function ptHttp(string $url, string $method = 'GET', $body = null, array $headers = [], int $timeout = 12, ?string $userpwd = null): array {
     // chỉ khi chạy kiểm thử (APP_ENV=testing): chuyển https://host/… sang máy giả lập cục bộ http://127.0.0.1:PORT/host/…
-    if (($fk = getenv('PT_HTTP_FAKE')) && app()->runningUnitTests() && preg_match('/^\d{2,5}$/', $fk)) return ptHttpFake('http://127.0.0.1:' . $fk . '/' . preg_replace('#^https://#', '', $url), $method, $body, $headers, $timeout, $userpwd);
+    if (($fk = getenv('PT_HTTP_FAKE')) && app()->runningUnitTests() && preg_match('/^\d{2,5}$/D', $fk)) return ptHttpFake('http://127.0.0.1:' . $fk . '/' . preg_replace('#^https://#', '', $url), $method, $body, $headers, $timeout, $userpwd);
     try {
         [$safeHost, $safePort, $safeIp] = vpnAssertSafeExternalUrl($url);
     } catch (\Throwable $e) {
@@ -593,6 +596,9 @@ function ptQuote(array $a, array $plan, string $period, string $coupon = '', boo
     }
     $discount = 0; $c = null;
     if ($coupon !== '' && !$free) { $c = ptCouponFind($coupon); if (!$c) fail('Mã giảm giá không đúng.'); $discount = ptCouponDiscount($c, $a, $plan, $period, $price); }
+    // 2.61: flash sale — tự áp khi không nhập mã giảm giá (không cộng dồn với mã)
+    $fs = (!$c && !$free && $priceOverride === null && function_exists('fsFor')) ? fsFor($a, $plan, $period, $kind) : null;
+    if ($fs) $discount = (int)floor($price * $fs['percent'] / 100);
     // 11.44: chiết khấu riêng của khách (như Xboard user.discount) — tính sau mã giảm giá
     // 2.2.0: giảm giá = mức cao hơn giữa giảm giá riêng của khách và giảm giá theo cấp độ
     $accDisc = max((int)($a['discount'] ?? 0), !empty($a['id']) && function_exists('ptTierOf') ? (int)ptTierOf($a)['discount'] : 0);
@@ -600,7 +606,9 @@ function ptQuote(array $a, array $plan, string $period, string $coupon = '', boo
     if ($priceOverride !== null) $credit = 0;   // gán gói: thu đúng số admin đặt, không trừ giá trị gói cũ
     $pay = max(0, $price - $discount - $credit);
     return ['kind' => $kind, 'price' => $price, 'discount' => $discount, 'coupon' => $c ? $c['code'] : null, 'coupon_percent' => $c ? (int)$c['percent'] : 0, 'coupon_id' => $c ? (int)$c['id'] : null, 'credit' => $credit, 'pay' => $pay,
-        'refund' => max(0, $credit - max(0, $price - $discount)), 'balance' => (int)$a['balance'], 'short' => max(0, $pay - (int)$a['balance']), 'qty' => $qty, 'addon_gb' => $period === 'addon' ? $plan['addon_gb'] * $qty : 0];
+        'refund' => max(0, $credit - max(0, $price - $discount)), 'balance' => (int)$a['balance'], 'short' => max(0, $pay - (int)$a['balance']), 'qty' => $qty, 'addon_gb' => $period === 'addon' ? $plan['addon_gb'] * $qty : 0,
+        'acc_disc' => (!$free && $priceOverride === null) ? $accDisc : 0,   // 2.61.2: ưu đãi riêng / theo hạng (để giao diện ghi đúng nhãn)
+        'flash' => $fs ? ['id' => $fs['id'], 'name' => $fs['name'], 'percent' => $fs['percent'], 'ends_at' => iso($fs['ends_at'])] : null];
 }
 function ptLedger(int $acc, int $delta, string $kind, string $note): void {
     db()->prepare('UPDATE pt_accounts SET balance = balance + ?, updated_at = ? WHERE id = ?')->execute([$delta, lnow(), $acc]);
@@ -677,6 +685,7 @@ function ptBuy(int $accId, int $planId, string $period, string $via = 'user', ?s
             if ($cu->rowCount() !== 1) fail('Mã giảm giá đã hết lượt.');
             $pdo->prepare('INSERT INTO pt_coupon_uses (coupon_id, account_id, order_id, amount, created_at) VALUES (?,?,?,?,?)')->execute([$q['coupon_id'], $a['id'], $oid, $q['discount'], $now]);
         }
+        if (!empty($q['flash']['id']) && function_exists('fsClaim')) fsClaim($pdo, (int)$q['flash']['id'], (int)$a['id'], $oid, (int)$q['discount']);   // 2.61: giữ suất flash sale trong cùng giao dịch
         $label = $q['kind'] === 'addon' ? 'Mua thêm ' . round($q['addon_gb'], 2) . ' GB cho ' . $plan['name'] : ['new' => 'Mua', 'renew' => 'Gia hạn', 'change' => 'Đổi sang', 'reset' => 'Mua lại lưu lượng'][$q['kind']] . ' ' . $plan['name'];
         if ($q['pay'] > 0 && !$external) {   // trừ có điều kiện: 2 yêu cầu song song (SQLite không có FOR UPDATE) không làm số dư âm
             $dec = $pdo->prepare('UPDATE pt_accounts SET balance = balance - ? WHERE id = ? AND balance >= ?'); $dec->execute([$q['pay'], $a['id'], $q['pay']]);
@@ -691,7 +700,8 @@ function ptBuy(int $accId, int $planId, string $period, string $via = 'user', ?s
     $a = ptAcc($accId);
     ptCommission($a, $oid, $q['pay']);
     if (function_exists('insRefAfterBuy')) insRefAfterBuy($accId, $oid, (int)$q['pay']);   // 2.51: thưởng giới thiệu bạn bè
-    ptNotify($a, 'order', "$label thành công", $external ? ($q['pay'] > 0 ? 'Quản trị viên đã kích hoạt gói (đã thanh toán ' . ptMoney($q['pay']) . ').' : 'Quản trị viên đã tặng / kích hoạt gói cho bạn.') : ($free ? 'Kích hoạt từ mã quà tặng.' : 'Đã thanh toán ' . ptMoney($q['pay']) . ' từ số dư ví' . ($q['discount'] ? ' (giảm ' . ptMoney($q['discount']) . ')' : '') . '. Số dư còn ' . ptMoney((int)$a['balance']) . '.'), true, true);
+    if (function_exists('ptCoinEarn') && !$external && !$free && $via !== 'coins') ptCoinEarn($accId, $oid, (int)$q['pay']);   // 2.60: tích xu khi thanh toán
+    ptNotify($a, 'order', "$label thành công", $via === 'agent' ? 'Đại lý của bạn đã kích hoạt / gia hạn gói.' : ($external ? ($q['pay'] > 0 ? 'Quản trị viên đã kích hoạt gói (đã thanh toán ' . ptMoney($q['pay']) . ').' : 'Quản trị viên đã tặng / kích hoạt gói cho bạn.') : ($free ? 'Kích hoạt từ mã quà tặng.' : 'Đã thanh toán ' . ptMoney($q['pay']) . ' từ số dư ví' . ($q['discount'] ? ' (giảm ' . ptMoney($q['discount']) . ')' : '') . '. Số dư còn ' . ptMoney((int)$a['balance']) . '.')), true, true);
     if ($q['pay'] > 0 && $via !== 'admin') ptAdminTg("🧾 {$a['email']}: $label — " . ptMoney($q['pay']));
     if (function_exists('plugin_action')) {
         try { plugin_action('order.paid.after', ['id' => $oid, 'trade_no' => $no, 'kind' => $q['kind'], 'paid' => $q['pay'], 'plan' => $plan, 'period' => $period, 'account' => $a]); }
@@ -774,7 +784,7 @@ function ptTopupOut(array $t): array {
         // 11.29: STK admin nhận tiền (ngân hàng / ví), ảnh QR riêng hoặc QR VietQR tự tạo khi là mã ngân hàng
         if (ptCfg('pt_manual_acc') !== '') {
             $amt = (int)round((int)$t['amount'] / (10 ** PT_DEC[ptCur()])); $qr = ptAssetUrl('mqr');
-            if ($qr === '' && ptCur() === 'VND' && ptBankFind(ptCfg('pt_manual_bank')) && preg_match('/^\d{6,20}$/', ptCfg('pt_manual_acc')))
+            if ($qr === '' && ptCur() === 'VND' && ptBankFind(ptCfg('pt_manual_bank')) && preg_match('/^\d{6,20}$/D', ptCfg('pt_manual_acc')))
                 $qr = 'https://img.vietqr.io/image/' . rawurlencode(ptBankFind(ptCfg('pt_manual_bank'))['bin']) . '-' . rawurlencode(ptCfg('pt_manual_acc')) . '-compact2.png?amount=' . $amt . '&addInfo=' . rawurlencode($t['code']) . '&accountName=' . rawurlencode(ptAccName(ptCfg('pt_manual_name')));
             $r['manual'] = ['bank' => ptBankLabel(ptCfg('pt_manual_bank')), 'acc' => ptCfg('pt_manual_acc'), 'name' => ptAccName(ptCfg('pt_manual_name')), 'qr' => $qr, 'content' => $t['code'], 'amount' => $amt];
         }
@@ -835,7 +845,7 @@ function ptExitIps(): array {
     foreach (array_unique(array_filter($hosts)) as $h) {
         $h = trim($h, '[] ');
         if (filter_var($h, FILTER_VALIDATE_IP)) { if (filter_var($h, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) $set[$h] = 1; continue; }
-        if (!preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/i', $h)) continue;
+        if (!preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/iD', $h)) continue;
         foreach ((@dns_get_record($h, DNS_A | DNS_AAAA) ?: []) as $r) { if (!empty($r['ip'])) $set[$r['ip']] = 1; if (!empty($r['ipv6'])) $set[$r['ipv6']] = 1; }
     }
     $at = time(); return $c = array_keys($set);
@@ -859,7 +869,7 @@ function ptLedgerOut(array $rows, int $acc): array {
     if ($codes) { $in = implode(',', array_fill(0, count($codes), '?')); $s = db()->prepare("SELECT code, method FROM pt_topups WHERE account_id = ? AND code IN ($in)"); $s->execute(array_merge([$acc], array_keys($codes))); foreach ($s->fetchAll() as $r) $mt[$r['code']] = $r['method']; }
     return array_map(function ($l) use ($mt) {
         $note = (string)$l['note']; $method = null;
-        if ($l['kind'] === 'topup' && preg_match('/^Nạp tiền (\S+)(?: \([^)]*\))?(.*)$/u', $note, $m)) { $note = 'Nạp tiền ' . $m[1] . $m[2]; $method = $mt[$m[1]] ?? null; }
+        if ($l['kind'] === 'topup' && preg_match('/^Nạp tiền (\S+)(?: \([^)]*\))?(.*)$/uD', $note, $m)) { $note = 'Nạp tiền ' . $m[1] . $m[2]; $method = $mt[$m[1]] ?? null; }
         return ['id' => (int)$l['id'], 'delta' => (int)$l['delta'], 'balance' => (int)$l['balance'], 'kind' => $l['kind'], 'note' => $note, 'method' => $method, 'created_at' => iso($l['created_at'])];
     }, $rows);
 }
@@ -901,7 +911,7 @@ function ptHookLog(string $gw, int $status, string $reason): void {
 function ptHookAllowFor(string $gw): array {
     $out = [];
     foreach (preg_split('/\r?\n/', ptCfg('pt_hook_allow')) as $l) {
-        if (!preg_match('/^\s*([a-z0-9*]+)\s*:\s*(.+)$/i', $l, $m)) continue;
+        if (!preg_match('/^\s*([a-z0-9*]+)\s*:\s*(.+)$/iD', $l, $m)) continue;
         if ($m[1] !== '*' && strtolower($m[1]) !== $gw) continue;
         foreach (preg_split('/[\s,]+/', trim($m[2])) as $x) if ($x !== '') $out[] = $x;
     }
@@ -958,7 +968,7 @@ function ptHook(string $gw): never {
         if (function_exists('licCreditBankTransfer')) {
             for ($k = 0; ($k = strpos($norm, 'LB', $k)) !== false; $k++) {
                 $lb = substr($norm, $k, 10);
-                if (preg_match('/^LB[A-HJ-NP-Z2-9]{8}$/', $lb) && licCreditBankTransfer($lb, $amount, $ext, $gwName)) {
+                if (preg_match('/^LB[A-HJ-NP-Z2-9]{8}$/D', $lb) && licCreditBankTransfer($lb, $amount, $ext, $gwName)) {
                     $GLOBALS['__pthook_note'][] = 'lic_ok:' . $lb;
                     return 'ok';
                 }
@@ -967,7 +977,7 @@ function ptHook(string $gw): never {
         // nội dung chuyển khoản bị ngân hàng chèn thêm chữ → thử mọi đoạn "SG + 8 ký tự", lấy đoạn trùng một lệnh nạp
         $code = null; $t = null;
         for ($i = 0; ($i = strpos($norm, 'SG', $i)) !== false; $i++) {
-            $cand = substr($norm, $i, 10); if (!preg_match('/^SG[A-HJ-NP-Z2-9]{8}$/', $cand)) continue;
+            $cand = substr($norm, $i, 10); if (!preg_match('/^SG[A-HJ-NP-Z2-9]{8}$/D', $cand)) continue;
             $s = db()->prepare('SELECT * FROM pt_topups WHERE code = ?'); $s->execute([$cand]); if ($t = $s->fetch()) { $code = $cand; break; }
         }
         try { db()->prepare('INSERT INTO pt_paylog (gw, ext_id, code, amount, content, created_at) VALUES (?,?,?,?,?,?)')->execute([$gwName, mb_substr($ext, 0, 160), $code, $amount, mb_substr($content, 0, 300), lnow()]); }
@@ -1010,7 +1020,7 @@ function ptHook(string $gw): never {
         //   body {"transactions":[{id, gateway, transactionDate, accountNumber, content, transferType:"IN", transferAmount, checksum, paymentCode?, extraData?…}]}
         //   ACK bắt buộc: HTTP 2xx + {"success": true}; Pay2S gửi lại sau 60 giây nếu không ACK → chống trùng theo id/checksum (pt_paylog unique)
         $tok = ptCfg('pt_pay2s_token'); $h = trim((string)($_SERVER['HTTP_AUTHORIZATION'] ?? ''));
-        if ($tok === '' || !preg_match('/^Bearer\s+(.+)$/i', $h, $bm)) ptHookDeny($gw, 'auth', 401, ['success' => false, 'message' => 'unauthorized']);
+        if ($tok === '' || !preg_match('/^Bearer\s+(.+)$/iD', $h, $bm)) ptHookDeny($gw, 'auth', 401, ['success' => false, 'message' => 'unauthorized']);
         if (!hash_equals($tok, trim($bm[1]))) ptHookDeny($gw, 'auth', 403, ['success' => false, 'message' => 'forbidden']);
         $rows = isset($j['transactions']) && is_array($j['transactions']) ? $j['transactions'] : (isset($j['transferAmount']) ? [$j] : []);
         foreach ($rows as $r) {
@@ -1299,7 +1309,7 @@ function ptNodesGeo(): array {
         return cache()->remember('pt_nodes_geo', 60, function () {
             $rows = db()->query("SELECT UPPER(country) c, COUNT(*) n FROM px_nodes WHERE show_node = 1 AND country <> '' GROUP BY UPPER(country) ORDER BY n DESC, c")->fetchAll();
             $out = [];
-            foreach ($rows as $r) { if (preg_match('/^[A-Z]{2}$/', (string)$r['c'])) $out[] = ['country' => (string)$r['c'], 'count' => (int)$r['n']]; }
+            foreach ($rows as $r) { if (preg_match('/^[A-Z]{2}$/D', (string)$r['c'])) $out[] = ['country' => (string)$r['c'], 'count' => (int)$r['n']]; }
             return $out;
         });
     } catch (\Throwable $e) { return []; }
@@ -1388,7 +1398,7 @@ function ptAccOut(array $a): array {
 }
 function ptClients(): array {
     return array_map(fn($r) => ['id' => (int)$r['id'], 'name' => $r['name'], 'platforms' => array_values(array_filter(explode(',', (string)$r['platforms']))), 'scheme' => (string)$r['scheme'],
-        'flag' => $r['flag'] ?: '', 'download' => $r['download'] ?: '', 'icon' => preg_match('~^(https://|/(?!/))[^\s"\'<>]+$~i', (string)($r['icon'] ?? '')) ? (string)$r['icon'] : '',
+        'flag' => $r['flag'] ?: '', 'download' => $r['download'] ?: '', 'icon' => preg_match('~^(https://|/(?!/))[^\s"\'<>]+$~iD', (string)($r['icon'] ?? '')) ? (string)$r['icon'] : '',
         'sort' => (int)$r['sort'], 'show' => (bool)$r['show_client']], db()->query('SELECT * FROM pt_clients ORDER BY sort, id')->fetchAll());
 }
 /** Đảm bảo bảng pt_notices có cột img_url và top_bar trực tiếp qua kết nối db() (an toàn cho cả MySQL, SQLite và Octane) */
@@ -1427,7 +1437,7 @@ function ptNoticesOut(bool $all = false): array {
     }
     $items = array_map(function ($r) {
         $img = trim((string)($r['img_url'] ?? ''));
-        if ($img !== '' && !preg_match('~^(https?://|/(?!/))[^\s"\'<>]+$~i', $img)) $img = '';
+        if ($img !== '' && !preg_match('~^(https?://|/(?!/))[^\s"\'<>]+$~iD', $img)) $img = '';
         return [
             'id' => (int)$r['id'],
             'title' => (string)($r['title'] ?? ''),
@@ -1458,8 +1468,8 @@ function ptTopAlertsOut(): array {
             $url = trim(ptCfg('pt_top_alert_url'));
             if ($url !== '') {
                 if (str_starts_with($url, '#') && !str_starts_with($url, '#/')) $url = '#/' . ltrim($url, '#/');
-                elseif (!preg_match('~^(https?://|/|#/)~i', $url) && preg_match('~^[a-z0-9][a-z0-9.-]+\.[a-z]{2,}(/[^\s"\'<>]*)?$~i', $url)) $url = 'https://' . $url;
-                if (!preg_match('~^(https?://|/(?!/)|#/)[^\s"\'<>]*$~i', $url)) $url = '';
+                elseif (!preg_match('~^(https?://|/|#/)~i', $url) && preg_match('~^[a-z0-9][a-z0-9.-]+\.[a-z]{2,}(/[^\s"\'<>]*)?$~iD', $url)) $url = 'https://' . $url;
+                if (!preg_match('~^(https?://|/(?!/)|#/)[^\s"\'<>]*$~iD', $url)) $url = '';
             }
             $items[] = [
                 'key' => 'cfg_' . substr(md5($txt . '|' . $style . '|' . $url), 0, 10),
@@ -1524,7 +1534,7 @@ function ptJwkPem(string $n, string $e): string {
 /** Xác minh id_token của "Đăng nhập bằng Apple": chữ ký RS256 theo khoá công khai của Apple, iss, aud (Services ID), hạn */
 function ptAppleCheck(string $tok): array {
     if (!ptLoginOn('apple')) fail('Chưa bật đăng nhập bằng Apple.', 400);
-    $p = explode('.', $tok); if (count($p) !== 3 || !preg_match('/^[\w-]+$/', $p[0] . $p[1] . $p[2])) fail('Dữ liệu Apple không hợp lệ.', 400);
+    $p = explode('.', $tok); if (count($p) !== 3 || !preg_match('/^[\w-]+$/D', $p[0] . $p[1] . $p[2])) fail('Dữ liệu Apple không hợp lệ.', 400);
     $dec = fn(string $x) => json_decode((string)base64_decode(strtr($x, '-_', '+/') . str_repeat('=', (4 - strlen($x) % 4) % 4)), true);
     $h = $dec($p[0]); $c = $dec($p[1]);
     if (!is_array($h) || !is_array($c) || ($h['alg'] ?? '') !== 'RS256' || empty($h['kid'])) fail('Dữ liệu Apple không hợp lệ.', 400);
@@ -1545,7 +1555,7 @@ function ptAppleCheck(string $tok): array {
 }
 function ptGoogleCheck(string $cred): array {
     $cid = ptCfg('pt_google_id'); if ($cid === '' || !ptLoginOn('google')) fail('Chưa bật đăng nhập Google.', 400);
-    if (!preg_match('/^[\w-]+\.[\w-]+\.[\w-]+$/', $cred)) fail('Dữ liệu Google không hợp lệ.', 400);
+    if (!preg_match('/^[\w-]+\.[\w-]+\.[\w-]+$/D', $cred)) fail('Dữ liệu Google không hợp lệ.', 400);
     [$code, , $j] = ptHttp('https://oauth2.googleapis.com/tokeninfo?id_token=' . rawurlencode($cred), 'GET', null, [], 8);
     if ($code !== 200 || !is_array($j) || ($j['aud'] ?? '') !== $cid || !in_array($j['iss'] ?? '', ['accounts.google.com', 'https://accounts.google.com'], true)
         || (string)($j['email_verified'] ?? '') !== 'true' || (int)($j['exp'] ?? 0) < time()) fail('Không xác minh được tài khoản Google.', 400);
@@ -1556,6 +1566,8 @@ function portalRoute(string $action): void {
     if (!in_array($action, ['pt_bootstrap', 'pt_me', 'pt_hook', 'pt_tg', 'lic_tg', 'pt_paypal_return', 'pt_nganluong_return'], true) && !ptOn()) fail('Cổng khách hàng đang tắt.', 404);
     if (str_starts_with($action, 'pt_staff_')) ptStaffRoute($action);
     if (str_starts_with($action, 'pt_shop')) ptShopRoute($action);   // 11.29
+    if (str_starts_with($action, 'pt_agent') && function_exists('agPortalRoute')) agPortalRoute($action);   // 2.60: đại lý
+    if (in_array($action, ['pt_flash', 'pt_tgapp_login', 'pt_tgapp_link'], true) && function_exists('grPortalRoute')) grPortalRoute($action);   // 2.61
     if (in_array($action, ['pt_order_list', 'pt_topup_report'], true)) ptOrdersRoute($action);   // 11.30
     switch ($action) {
     case 'pt_paypal_return': ptPaypalReturn();
@@ -1591,6 +1603,9 @@ function portalRoute(string $action): void {
         $a = ptRequire(); requirePost(); ptRate('fi:' . $a['id'], 10); out(insFamilyInvite($a));
     case 'pt_family_join':
         $a = ptRequire(); requirePost(); ptRate('fj:' . $a['id'], 10); out(insFamilyJoin($a, (string)(input()['token'] ?? '')));
+    case 'pt_family_limit':   // 2.58: chia GB / thiết bị cho từng thành viên
+        $a = ptRequire(); requirePost(); ptRate('fl:' . $a['id'], 30); $in = input();
+        out(insFamilyLimit($a, int_in('id'), (int)($in['gb'] ?? 0), (int)($in['devices'] ?? 1)));
     case 'pt_family_remove': {
         $a = ptRequire(); requirePost(); $mid = int_in('id');
         if ($mid === (int)$a['id']) { insFamilyLeave($mid, 'Bạn đã tự rời nhóm.'); out(['ok' => true]); }
@@ -1676,13 +1691,13 @@ function portalRoute(string $action): void {
         if (ptHost() === '') fail('Chưa đặt tên miền cổng khách.');
         $code = bin2hex(random_bytes(24));
         \Illuminate\Support\Facades\Cache::put('pthand:' . hash('sha256', $code), ['id' => (int)$a['id'], 'ua' => hash('sha256', uaShort()), 'remember' => !empty(input()['remember']), 'sid' => (int)($a['_sid'] ?? 0)], 60);
-        $next = preg_match('/^[a-z]{2,12}(\/[A-Za-z0-9_-]{1,40})?$/', (string)(input()['next'] ?? '')) ? (string)input()['next'] : 'home';
+        $next = preg_match('/^[a-z]{2,12}(\/[A-Za-z0-9_-]{1,40})?$/D', (string)(input()['next'] ?? '')) ? (string)input()['next'] : 'home';
         out(['url' => ptDashUrl() . '/#/handoff?c=' . $code . '&next=' . rawurlencode($next)]);
 
     case 'pt_handoff_take':   // 11.39: tên miền cổng khách nhận mã → tạo phiên như đăng nhập bình thường
         requirePost(); ptRate('handoffx:' . clientIp(), 20);
         $code = (string)(input()['c'] ?? '');
-        if (!preg_match('/^[a-f0-9]{48}$/', $code)) fail('Liên kết không hợp lệ — đăng nhập lại.', 400);
+        if (!preg_match('/^[a-f0-9]{48}$/D', $code)) fail('Liên kết không hợp lệ — đăng nhập lại.', 400);
         $h = \Illuminate\Support\Facades\Cache::pull('pthand:' . hash('sha256', $code));
         if (!is_array($h) || !hash_equals((string)$h['ua'], hash('sha256', uaShort()))) fail('Liên kết đã hết hạn — đăng nhập lại.', 400);
         $a = ptAcc((int)$h['id']); if (!$a) fail('Không có tài khoản này.', 404);
@@ -1785,6 +1800,9 @@ function portalRoute(string $action): void {
         $qCur = mb_substr(trim((string)($_GET['currency'] ?? $_SERVER['HTTP_X_CURRENCY'] ?? '')), 0, 8) ?: null;
         out(ptQuote($a, $p, (string)($_GET['period'] ?? ''), mb_substr(trim((string)($_GET['coupon'] ?? '')), 0, 40), false, (int)($_GET['qty'] ?? 1), null, $qCur));
 
+    case 'pt_coin_redeem':   // 2.60: đổi xu lấy GB / thêm ngày
+        $a = ptRequire(); requirePost(); ptRate('cr:' . $a['id'], 10); $in = input();
+        $r = ptCoinRedeem($a, (string)($in['kind'] ?? ''), (int)($in['n'] ?? 0)); out(['ok' => true, 'redeem' => $r] + ptRewardsOut(ptAcc((int)$a['id'])));
     case 'pt_buy_coins':   // 2.56: đổi xu điểm danh lấy gói
         $a = ptRequire(); requirePost(); ptRate('buy:' . $a['id'], 10);
         $o = ptBuyCoins($a, int_in('plan_id'), (string)(input()['period'] ?? ''));
@@ -1827,6 +1845,24 @@ function portalRoute(string $action): void {
         db()->prepare("UPDATE pt_topups SET status = 'cancelled' WHERE id = ? AND account_id = ? AND status = 'pending'")->execute([int_in('id'), $a['id']]);
         out(['ok' => true]);
 
+    case 'pt_sni_check': case 'pt_nodes_probe': case 'pt_nodes_pref':   // 2.58
+        nxPortalRoute($action); break;
+    case 'pt_sni':   // 2.57: SNI / Host riêng của khách
+        $a = ptRequire(); session_write_close_compat();
+        $u = ptPx($a); $c = $u ? pxCustomSniOf((int)$u['id']) : ['sni' => '', 'mode' => 'add', 'part' => 'both'];
+        $car = nxCarrierOf(clientIp());
+        out(['on' => pxCustomSniOn(), 'has_plan' => (bool)$u, 'hosts' => pxCustomSniHosts(), 'tags' => nxSniTags(), 'carrier' => $car, 'carrier_name' => $car ? nxCarrierName($car) : null,
+            'carriers' => array_map(fn($k, $c) => ['key' => $k, 'name' => $c['name']], array_keys(nxCarriers()), nxCarriers()), 'reality_hosts' => pxCustomSniRealityHosts(), 'only' => setting('px_custom_sni_only', '0') === '1'] + $c);
+    case 'pt_sni_save':
+        $a = ptRequire(); requirePost(); ptRate('sni:' . $a['id'], 20);
+        if (!pxCustomSniOn()) fail('Tính năng SNI riêng đang tắt.', 403);
+        $u = ptPx($a); if (!$u) fail('Bạn chưa có gói nào.');
+        $in = input(); $sni = strtolower(trim((string)($in['sni'] ?? '')));
+        if ($sni !== '' && !pxCustomSniValid($sni)) fail('Tên miền không hợp lệ (vd: m.example.com).');
+        if ($sni !== '' && setting('px_custom_sni_only', '0') === '1' && !in_array($sni, array_merge(pxCustomSniHosts(), pxCustomSniRealityHosts()), true)) fail('Chỉ được chọn tên miền trong danh sách gợi ý.');
+        $mode = ($in['mode'] ?? '') === 'replace' ? 'replace' : 'add'; $part = in_array($in['part'] ?? '', ['sni', 'host'], true) ? $in['part'] : 'both';
+        db()->prepare('UPDATE px_users SET custom_sni = ?, custom_sni_mode = ?, custom_sni_part = ?, updated_at = ? WHERE id = ?')->execute([$sni !== '' ? $sni : null, $mode, $part, lnow(), $u['id']]);
+        out(['ok' => true, 'on' => true, 'has_plan' => true, 'hosts' => pxCustomSniHosts(), 'reality_hosts' => pxCustomSniRealityHosts(), 'only' => setting('px_custom_sni_only', '0') === '1'] + pxCustomSniOf((int)$u['id']));
     case 'pt_sub_reset':
         $a = ptRequire(); requirePost();
         $u = ptPx($a); if (!$u) fail('Bạn chưa có gói nào.');
@@ -1887,7 +1923,7 @@ function portalRoute(string $action): void {
         $bank = trim(lstr('bank', 60)); $acc = preg_replace('/\s+/', '', lstr('acc', 40)); $holder = trim(lstr('holder', 80));
         if ($acc !== '' || $holder !== '') {
             if ($acc === '' || $holder === '') fail('Nhập đủ số tài khoản và tên chủ tài khoản.');
-            if (!preg_match('/^[A-Za-z0-9._@+-]{4,40}$/', $acc)) fail('Số tài khoản / số ví không hợp lệ.');
+            if (!preg_match('/^[A-Za-z0-9._@+-]{4,40}$/D', $acc)) fail('Số tài khoản / số ví không hợp lệ.');
             $info = trim(($bank !== '' ? "Ngân hàng / ví: $bank\n" : '') . "Số tài khoản: $acc\nChủ tài khoản: $holder" . ($info !== '' ? "\nGhi chú: $info" : ''));
             db()->prepare('UPDATE pt_accounts SET payout = ? WHERE id = ?')->execute([json_encode(['method' => $method, 'bank' => $bank, 'acc' => $acc, 'holder' => $holder], JSON_UNESCAPED_UNICODE), $a['id']]);
         }
@@ -1908,7 +1944,7 @@ function portalRoute(string $action): void {
         $bank = trim(lstr('bank', 60)); $acc = preg_replace('/\s+/', '', lstr('acc', 40)); $holder = trim(lstr('holder', 80)); $memo = lstr('info', 200);
         if ($amt < max(1, (int)ptCfg('pt_wwd_min'))) fail('Rút tối thiểu ' . ptMoney(max(1, (int)ptCfg('pt_wwd_min'))) . '.');
         if ($method === '' || $acc === '' || $holder === '') fail('Chọn cách nhận và nhập đủ số tài khoản, tên chủ tài khoản.');
-        if (!preg_match('/^[A-Za-z0-9._@+-]{4,40}$/', $acc)) fail('Số tài khoản / số ví không hợp lệ.');
+        if (!preg_match('/^[A-Za-z0-9._@+-]{4,40}$/D', $acc)) fail('Số tài khoản / số ví không hợp lệ.');
         $fee = (int)ceil($amt * max(0, min(50, (float)ptCfg('pt_wwd_fee'))) / 100); $total = $amt + $fee;
         pt2faProof($a, $in);   // có 2FA → cần mã; không có 2FA nhưng có mật khẩu → cần mật khẩu
         $info = trim(($bank !== '' ? "Ngân hàng / ví: $bank\n" : '') . "Số tài khoản: $acc\nChủ tài khoản: $holder" . ($memo !== '' ? "\nGhi chú: $memo" : ''));
@@ -2117,7 +2153,7 @@ function portalRoute(string $action): void {
     case 'pt_bg':   // ảnh nền trang đăng nhập do admin tải lên (công khai, cache lâu — tên file đổi mỗi lần tải)
         $bg = ptCfg('pt_auth_bg'); $f = str_starts_with($bg, 'upload:') ? substr($bg, 7) : '';
         $path = ptBgDir() . '/' . $f;
-        if ($f === '' || !preg_match('/^bg-[a-f0-9]{16}\.(jpg|png|webp)$/', $f) || !is_file($path)) fail('Không có ảnh nền.', 404);
+        if ($f === '' || !preg_match('/^bg-[a-f0-9]{16}\.(jpg|png|webp)$/D', $f) || !is_file($path)) fail('Không có ảnh nền.', 404);
         throw new \App\Core\ApiResponse(response()->file($path, ['Content-Type' => ['jpg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp'][pathinfo($f, PATHINFO_EXTENSION)],
             'Cache-Control' => 'public, max-age=604800, immutable', 'X-Content-Type-Options' => 'nosniff']));
 
@@ -2125,7 +2161,7 @@ function portalRoute(string $action): void {
         $kind = (string)($_GET['k'] ?? ''); if (!isset(PT_ASSETS[$kind])) fail('Không có ảnh.', 404);
         $v = ptCfg(PT_ASSETS[$kind][0]); $f = str_starts_with($v, 'upload:') ? substr($v, 7) : '';
         $path = ptBgDir() . '/' . $f;
-        if ($f === '' || !preg_match('/^(logo|favicon|og|mqr|banner)-[a-f0-9]{16}\.(jpg|png|webp|ico)$/', $f) || !is_file($path)) fail('Không có ảnh.', 404);
+        if ($f === '' || !preg_match('/^(logo|favicon|og|mqr|banner)-[a-f0-9]{16}\.(jpg|png|webp|ico)$/D', $f) || !is_file($path)) fail('Không có ảnh.', 404);
         throw new \App\Core\ApiResponse(response()->file($path, ['Content-Type' => PT_IMG_MIME[pathinfo($f, PATHINFO_EXTENSION)],
             'Cache-Control' => 'public, max-age=' . (($_GET['v'] ?? '') === substr($f, -20, 8) ? '31536000, immutable' : '300'), 'X-Content-Type-Options' => 'nosniff',
             'Content-Security-Policy' => "default-src 'none'; sandbox"]));
@@ -2196,7 +2232,7 @@ function ptAdminSettings(): array {
     return $o;
 }
 function ptPathError(string $p): ?string {
-    if (!preg_match('/^[a-z0-9][a-z0-9._-]{1,39}$/', $p)) return 'Đường dẫn chỉ gồm chữ thường, số, . _ - (2–40 ký tự).';
+    if (!preg_match('/^[a-z0-9][a-z0-9._-]{1,39}$/D', $p)) return 'Đường dẫn chỉ gồm chữ thường, số, . _ - (2–40 ký tự).';
     global $CFG;
     if ($p === adminPath() || isset($CFG['users'][$p]) || in_array($p, ['api', 'assets', 's', 'v1', 'docs', 'media', 'index.html', 'admin.html', 'portal.html', 'sw.js', 'boot.js', 'icons', 'horizon', 'pulse'], true) || is_file(public_path($p))) return 'Đường dẫn này đã được dùng.';
     return null;
@@ -2217,6 +2253,7 @@ function portalAdminRoute(string $action): void {
     if (str_starts_with($action, 'admin_pt_shop')) ptShopAdminRoute($action);   // 11.29
     if (str_starts_with($action, 'admin_pt_autocx') && function_exists('auPtAdminRoute')) auPtAdminRoute($action);   // 2.54
     if ($action === 'admin_pt_order_list') ptOrdersAdminRoute($action);   // 11.30
+    if (in_array($action, ['admin_pt_flash', 'admin_pt_flash_save', 'admin_pt_flash_del', 'admin_pt_cohort', 'admin_pt_tgapp_setup'], true) && function_exists('grAdminRoute')) grAdminRoute($action, (string)$me);   // 2.61
     if (in_array($action, ['admin_pt_accounts', 'admin_pt_accounts_export', 'admin_pt_account_detail', 'admin_pt_accounts_bulk', 'admin_pt_comms', 'admin_pt_comms_review'], true)) ptUsersAdminRoute($action, (string)$me);   // 11.44
     switch ($action) {
 
@@ -2256,11 +2293,12 @@ function portalAdminRoute(string $action): void {
             $v = trim(mb_substr((string)(is_bool($v) ? ($v ? '1' : '0') : $v), 0, ((str_starts_with($k, 'pt_legal_') && $k !== 'pt_legal_email') || in_array($k, ['pt_landing_cfg', 'pt_portal_ui'], true) ? 30000 : ($k === 'pt_tos' || $k === 'pt_manual_note' || $k === 'pt_exit_ips' || str_starts_with($k, 'pt_tpl_') || str_starts_with($k, 'pt_tg_start_') || $k === 'pt_tg_help' || $k === 'pt_tiers' || $k === 'pt_ai_prompt' || $k === 'pt_jp_privkey' || $k === 'pt_jp_pubkey' ? 5000 : 500))));
             if (in_array($k, PT_SECRETS, true) && $v === '••••••') continue;
             if ($k === 'pt_tiers' && $v !== '') { $j = json_decode($v, true); if (!is_array($j) || !$j) fail('Danh sách cấp độ không hợp lệ.'); }
-            if ($k === 'pt_checkin_coins' && $v !== '' && !preg_match('/^\s*\d+(\s*[,; ]\s*\d+){0,13}\s*$/', $v)) fail('Xu điểm danh: nhập các số xu cách nhau bằng dấu phẩy, vd 1,1,1,1,2,2,3.');
+            if ($k === 'pt_checkin_coins' && $v !== '' && !preg_match('/^\s*\d+(\s*[,; ]\s*\d+){0,13}\s*$/D', $v)) fail('Xu điểm danh: nhập các số xu cách nhau bằng dấu phẩy, vd 1,1,1,1,2,2,3.');
+            if (in_array($k, ['pt_coin_earn', 'pt_coin_gb', 'pt_coin_day', 'pt_agent_disc', 'pt_agent_max'], true)) { if ($v === '') $v = '0'; if (!ctype_digit($v)) fail('Nhập số nguyên không âm.'); if (in_array($k, ['pt_coin_earn', 'pt_agent_disc'], true) && (int)$v > 90) fail('Tỉ lệ tối đa 90%.'); }
             if ($k === 'pt_coin_value' && $v !== '' && !ctype_digit($v)) fail('Giá trị 1 xu: số nguyên dương (đơn vị nhỏ nhất của tiền tệ), hoặc để trống.');
-            if ($k === 'pt_checkin_mb' && $v !== '' && !preg_match('/^\s*\d+(\s*[,; ]\s*\d+){0,13}\s*$/', $v)) fail('Thưởng điểm danh: nhập các số MB cách nhau bằng dấu phẩy, vd 100,150,200,250,300,400,1024.');
+            if ($k === 'pt_checkin_mb' && $v !== '' && !preg_match('/^\s*\d+(\s*[,; ]\s*\d+){0,13}\s*$/D', $v)) fail('Thưởng điểm danh: nhập các số MB cách nhau bằng dấu phẩy, vd 100,150,200,250,300,400,1024.');
             if ($k === 'pt_path') { $v = strtolower(trim($v, '/ ')); if ($e = ptPathError($v)) fail($e); }
-            if ($k === 'pt_host') { $v = strtolower(preg_replace('#^https?://|/.*$#', '', $v)); if ($v !== '' && !preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/', $v)) fail('Tên miền không hợp lệ.'); }
+            if ($k === 'pt_host') { $v = strtolower(preg_replace('#^https?://|/.*$#', '', $v)); if ($v !== '' && !preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/D', $v)) fail('Tên miền không hợp lệ.'); }
             if ($k === 'pt_currency' && !isset(PT_DEC[strtoupper($v)])) fail('Đơn vị tiền không hỗ trợ.');
             if ($k === 'pt_fx_currencies') {
                 $cs = [];
@@ -2276,13 +2314,13 @@ function portalAdminRoute(string $action): void {
             }
             if ($k === 'pt_oa_gitlab_url') {
                 $v = rtrim($v, '/'); if ($v === '') $v = 'https://gitlab.com';
-                if (!preg_match('#^https://[a-z0-9.-]+\.[a-z]{2,}(:\d+)?(/[a-z0-9._~/-]*)?$#i', $v)) fail('Địa chỉ GitLab phải bắt đầu bằng https://');
+                if (!preg_match('#^https://[a-z0-9.-]+\.[a-z]{2,}(:\d+)?(/[a-z0-9._~/-]*)?$#iD', $v)) fail('Địa chỉ GitLab phải bắt đầu bằng https://');
                 if ($v !== 'https://gitlab.com') { try { vpnAssertSafeExternalUrl($v); } catch (\Throwable $e) { fail('Địa chỉ GitLab không an toàn: ' . $e->getMessage()); } }
                 if ($v !== rtrim(ptCfg('pt_oa_gitlab_url') ?: 'https://gitlab.com', '/') && ($in['pt_oa_gitlab_secret'] ?? '') === '••••••' && ptCfg('pt_oa_gitlab_secret') !== '') fail('Khi đổi máy chủ GitLab, hãy nhập lại Client Secret.');
             }
             if ($k === 'pt_btcpay_url' && $v !== '') {
                 $v = rtrim($v, '/');
-                if (!preg_match('#^https://[a-z0-9.-]+(:\d+)?(/[^\s]*)?$#i', $v)) fail('Địa chỉ BTCPay phải bắt đầu bằng https://');
+                if (!preg_match('#^https://[a-z0-9.-]+(:\d+)?(/[^\s]*)?$#iD', $v)) fail('Địa chỉ BTCPay phải bắt đầu bằng https://');
                 try { vpnAssertSafeExternalUrl($v); } catch (\Throwable $e) { fail('Địa chỉ BTCPay không an toàn: ' . $e->getMessage()); }
                 if ($v !== rtrim(ptCfg('pt_btcpay_url'), '/') && ($in['pt_btcpay_key'] ?? '') === '••••••' && ptCfg('pt_btcpay_key') !== '') fail('Khi đổi địa chỉ BTCPay, hãy nhập lại API Key.');
             }
@@ -2298,13 +2336,13 @@ function portalAdminRoute(string $action): void {
             }
             if ($k === 'pt_fees') {   // 11.28: chỉ giữ cổng hợp lệ, phí cố định ≥ 0, phần trăm 0–50
                 $j = $v === '' ? [] : json_decode($v, true); if (!is_array($j)) fail('Cấu hình phí không hợp lệ.'); $o = [];
-                foreach ($j as $m => $f) if (preg_match('/^[a-z]{2,12}$/', (string)$m) && is_array($f) && ((int)($f['fixed'] ?? 0) > 0 || (float)($f['pct'] ?? 0) > 0)) $o[$m] = ['fixed' => max(0, (int)($f['fixed'] ?? 0)), 'pct' => round(max(0, min(50, (float)($f['pct'] ?? 0))), 2)];
+                foreach ($j as $m => $f) if (preg_match('/^[a-z]{2,12}$/D', (string)$m) && is_array($f) && ((int)($f['fixed'] ?? 0) > 0 || (float)($f['pct'] ?? 0) > 0)) $o[$m] = ['fixed' => max(0, (int)($f['fixed'] ?? 0)), 'pct' => round(max(0, min(50, (float)($f['pct'] ?? 0))), 2)];
                 $v = $o ? json_encode($o) : '';
             }
             if ($k === 'pt_hook_allow') {   // 11.37: "cổng: ip, cidr" mỗi dòng
                 $lines = [];
                 foreach (preg_split('/\r?\n/', $v) as $l) { $l = trim($l); if ($l === '' || str_starts_with($l, '#')) continue;
-                    if (!preg_match('/^([a-z0-9*]+)\s*:\s*(.+)$/i', $l, $hm) || ($hm[1] !== '*' && !in_array(strtolower($hm[1]), PT_HOOK_GWS, true))) fail('Dòng "' . mb_substr($l, 0, 40) . '" không hợp lệ — viết dạng "pay2s: 1.2.3.4, 5.6.7.0/24" (cổng: ' . implode(', ', PT_HOOK_GWS) . ' hoặc *).');
+                    if (!preg_match('/^([a-z0-9*]+)\s*:\s*(.+)$/iD', $l, $hm) || ($hm[1] !== '*' && !in_array(strtolower($hm[1]), PT_HOOK_GWS, true))) fail('Dòng "' . mb_substr($l, 0, 40) . '" không hợp lệ — viết dạng "pay2s: 1.2.3.4, 5.6.7.0/24" (cổng: ' . implode(', ', PT_HOOK_GWS) . ' hoặc *).');
                     foreach (preg_split('/[\s,]+/', trim($hm[2])) as $x) { if ($x === '') continue; [$ipx, $bits] = array_pad(explode('/', $x, 2), 2, null); $bin = @inet_pton($ipx);
                         if ($bin === false || ($bits !== null && (!ctype_digit($bits) || (int)$bits > strlen($bin) * 8))) fail('"' . mb_substr($x, 0, 40) . '" không phải IP / dải CIDR hợp lệ.'); }
                     $lines[] = strtolower($hm[1]) . ': ' . implode(', ', array_filter(preg_split('/[\s,]+/', trim($hm[2])))); }
@@ -2313,20 +2351,20 @@ function portalAdminRoute(string $action): void {
             if (in_array($k, ['pt_bank_name', 'pt_manual_name'], true)) $v = ptAccName($v);   // 11.38: VIẾT HOA KHÔNG DẤU
             if ($k === 'pt_landing_hosts') {   // 11.39
                 $hs = array_values(array_unique(array_filter(array_map(fn($x) => strtolower(trim(preg_replace('#^https?://|/.*$#', '', $x))), preg_split('/[\s,]+/', $v)))));
-                foreach ($hs as $x) { if (!preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/', $x)) fail('Tên miền "' . $x . '" không hợp lệ.'); if ($x === strtolower(trim((string)($in['pt_host'] ?? ptHost())))) fail('Tên miền trang giới thiệu phải khác tên miền cổng khách.'); }
+                foreach ($hs as $x) { if (!preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/D', $x)) fail('Tên miền "' . $x . '" không hợp lệ.'); if ($x === strtolower(trim((string)($in['pt_host'] ?? ptHost())))) fail('Tên miền trang giới thiệu phải khác tên miền cổng khách.'); }
                 if ($hs && trim((string)($in['pt_host'] ?? ptHost())) === '') fail('Đặt "Tên miền cổng khách" (vd dash.levals.org) trước — đăng nhập xong khách sẽ được chuyển sang đó.');
                 $v = implode(', ', $hs);
             }
             if ($k === 'pt_landing_faq') $v = mb_substr($v, 0, 8000);
             if ($k === 'pt_order_timeout') $v = (string)max(0, min(43200, (int)$v));   // 11.35: phút, tối đa 30 ngày
             if ($k === 'pt_order_report_wait') $v = (string)max(0, min(720, (int)$v));
-            if ($k === 'pt_accent' && $v !== '' && !preg_match('/^#[0-9a-f]{6}$/i', $v)) fail('Màu nhấn phải dạng #RRGGBB.');
-            if ($k === 'pt_auth_bg' && !in_array($v, PT_BG_PRESETS, true) && !preg_match('#^url:https://[^\s"\'<>]+$#', $v) && !str_starts_with($v, 'upload:')) fail('Ảnh nền không hợp lệ (chọn mẫu, tải ảnh lên hoặc dán link https).');
+            if ($k === 'pt_accent' && $v !== '' && !preg_match('/^#[0-9a-f]{6}$/iD', $v)) fail('Màu nhấn phải dạng #RRGGBB.');
+            if ($k === 'pt_auth_bg' && !in_array($v, PT_BG_PRESETS, true) && !preg_match('#^url:https://[^\s"\'<>]+$#D', $v) && !str_starts_with($v, 'upload:')) fail('Ảnh nền không hợp lệ (chọn mẫu, tải ảnh lên hoặc dán link https).');
             if ($k === 'pt_auth_bg' && str_starts_with($v, 'upload:') && $v !== ptCfg('pt_auth_bg')) continue;
             if (in_array($k, ['pt_logo', 'pt_favicon', 'pt_og_image', 'pt_manual_qr', 'pt_shop_banner'], true)) {
                 if ($v === ptCfg($k)) continue;
                 if (str_starts_with($v, 'upload:')) continue;   // ảnh tải lên chỉ đặt qua admin_pt_asset_upload
-                if ($v !== '' && !preg_match('#^url:https://[^\s"\'<>]{4,490}$#', $v)) fail('Link ảnh phải bắt đầu bằng https://');
+                if ($v !== '' && !preg_match('#^url:https://[^\s"\'<>]{4,490}$#D', $v)) fail('Link ảnh phải bắt đầu bằng https://');
                 ptAssetDrop($k);
             }
             if ($k === 'pt_seo_index' && !in_array($v, ['0', '1'], true)) $v = '1';
@@ -2335,10 +2373,10 @@ function portalAdminRoute(string $action): void {
             if ($k === 'pt_slack_webhook' && $v !== '' && !ptImSlackHookOk($v)) fail('Webhook Slack phải dạng https://hooks.slack.com/…');
             if ($k === 'pt_jp_privkey' && $v !== '') { if (!@openssl_pkey_get_private($v)) fail('Khoá riêng JangoPay không đúng định dạng PEM.'); $d = openssl_pkey_get_details(openssl_pkey_get_private($v)); setSetting('pt_jp_pubkey', $d['key'] ?? ''); }
             if ($k === 'pt_jp_pubkey') continue;   // tự sinh từ khoá riêng
-            if ($k === 'pt_jp_assets') { $v = implode(',', array_map(fn($x) => strtoupper(explode(':', $x)[0]) . ':' . strtolower(explode(':', $x)[1] ?? ''), array_filter(preg_split('/[\s,;]+/', $v), fn($x) => preg_match('/^[A-Za-z0-9]{2,10}:[A-Za-z0-9_-]{2,20}$/', $x)))); }
+            if ($k === 'pt_jp_assets') { $v = implode(',', array_map(fn($x) => strtoupper(explode(':', $x)[0]) . ':' . strtolower(explode(':', $x)[1] ?? ''), array_filter(preg_split('/[\s,;]+/', $v), fn($x) => preg_match('/^[A-Za-z0-9]{2,10}:[A-Za-z0-9_-]{2,20}$/D', $x)))); }
             if ($k === 'pt_ai_provider' && $v !== '' && !isset(ptAiProviders()[$v])) fail('Nhà cung cấp AI không hợp lệ.');
             if ($k === 'pt_mail_driver' && !isset(ptMailDrivers()[$v])) fail('Dịch vụ email không hợp lệ.');
-            if ($k === 'pt_mail_domain' && $v !== '' && !preg_match('#^(https?://)?[a-z0-9.-]+\.[a-z]{2,}/?$#i', $v)) fail('Tên miền / máy chủ email không hợp lệ.');
+            if ($k === 'pt_mail_domain' && $v !== '' && !preg_match('#^(https?://)?[a-z0-9.-]+\.[a-z]{2,}/?$#iD', $v)) fail('Tên miền / máy chủ email không hợp lệ.');
             if ($k === 'pt_smtp_enc' && !in_array($v, ['tls', 'ssl', 'none'], true)) fail('Kiểu mã hoá SMTP không hợp lệ.');
             if (ptCfg($k) !== $v) { setSetting($k, $k === 'pt_currency' ? strtoupper($v) : $v); $changed[] = $k; if (in_array($k, ['pt_legal_terms', 'pt_legal_privacy', 'pt_legal_cookies'], true)) setSetting('pt_legal_updated', gmdate('Y-m-d')); }
         }
@@ -2375,7 +2413,7 @@ function portalAdminRoute(string $action): void {
             elseif (str_starts_with($t, 'e:')) { $opts = explode(',', substr($t, 2)); $v = in_array((string)$v, $opts, true) ? (string)$v : $opts[0]; if ($v === '') $v = null; }
             if ($kind === 'notice' && $f === 'img_url') {
                 $uv = trim((string)$v);
-                if ($uv !== '' && !preg_match('~^(https?://|/(?!/))[^\s"\'<>]+$~i', $uv)) fail('Link ảnh thông báo phải bắt đầu bằng https:// hoặc /.');
+                if ($uv !== '' && !preg_match('~^(https?://|/(?!/))[^\s"\'<>]+$~iD', $uv)) fail('Link ảnh thông báo phải bắt đầu bằng https:// hoặc /.');
                 $v = $uv === '' ? null : $uv;
             }
             if ($kind === 'plan' && $f === 'currency') {
@@ -2493,10 +2531,14 @@ function portalAdminRoute(string $action): void {
                 if ($a['px_user_id']) db()->prepare('UPDATE px_users SET enabled = 1 WHERE id = ?')->execute([$a['px_user_id']]);
                 adminLog('portal', "mở khoá khách {$a['email']}"); break;
             case 'role':   // 11.20: chỉ chủ web (admin Levals) mới cấp / thu quyền admin; admin cổng khách đổi được user ↔ staff của người khác
-                $role = in_array($in['role'] ?? '', ['staff', 'admin'], true) ? (string)$in['role'] : 'user';
+                $role = in_array($in['role'] ?? '', ['staff', 'admin', 'agent'], true) ? (string)$in['role'] : 'user';
                 if (($role === 'admin' || ($a['role'] ?? 'user') === 'admin') && !ptOwner()) fail('Chỉ chủ trang (tài khoản quản trị Levals) mới cấp hoặc thu quyền admin.', 403);
                 db()->prepare('UPDATE pt_accounts SET role = ? WHERE id = ?')->execute([$role, $a['id']]);
-                adminLog('portal', "vai trò {$a['email']}: " . ['user' => 'khách', 'staff' => 'nhân viên', 'admin' => 'quản trị'][$role]); break;
+                adminLog('portal', "vai trò {$a['email']}: " . ['user' => 'khách', 'staff' => 'nhân viên', 'admin' => 'quản trị', 'agent' => 'đại lý'][$role]); break;
+            case 'agent_disc':   // 2.60: chiết khấu riêng của đại lý (trống = mức chung)
+                $v = $in['disc'] ?? null; $v = ($v === null || $v === '') ? null : max(0, min(90, (int)$v));
+                db()->prepare('UPDATE pt_accounts SET agent_disc = ? WHERE id = ?')->execute([$v, $a['id']]);
+                adminLog('portal', "chiết khấu đại lý {$a['email']}: " . ($v === null ? 'mức chung' : "$v%")); break;
             case 'comm_rate': db()->prepare('UPDATE pt_accounts SET comm_rate = ? WHERE id = ?')->execute([isset($in['rate']) && $in['rate'] !== '' && $in['rate'] !== null ? max(0, min(100, (int)$in['rate'])) : null, $a['id']]); break;
             case 'logout': db()->prepare('UPDATE pt_sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL')->execute([lnow(), $a['id']]); break;
             case 'password':
@@ -2583,7 +2625,7 @@ function portalAdminRoute(string $action): void {
         if (!$list) {
             $pre = strtolower(preg_replace('/[^a-z0-9._-]/i', '', (string)($in['prefix'] ?? ''))); $dom = strtolower(trim((string)($in['domain'] ?? ''), "@ \t"));
             $n = max(0, min(500, (int)($in['count'] ?? 0)));
-            if ($n < 1 || !preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/', $dom)) fail('Nhập danh sách email, hoặc tên miền + số lượng.');
+            if ($n < 1 || !preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/D', $dom)) fail('Nhập danh sách email, hoặc tên miền + số lượng.');
             for ($i = 0; $i < $n; $i++) $list[] = ($pre !== '' ? $pre . '.' : '') . strtolower(ptRand(8, 'abcdefghjkmnpqrstuvwxyz23456789')) . '@' . $dom;
         }
         if (count($list) > 500) fail('Tối đa 500 tài khoản mỗi lần.');
@@ -2775,7 +2817,7 @@ function portalAdminRoute(string $action): void {
         $dir = ptBgDir(); @mkdir($dir, 0775, true);
         $name = 'bg-' . bin2hex(random_bytes(8)) . '.' . $ext;
         if (!@copy($up['tmp'], $dir . '/' . $name)) fail('Không lưu được ảnh.', 500);
-        $old = ptCfg('pt_auth_bg'); if (str_starts_with($old, 'upload:') && preg_match('/^bg-[a-f0-9]{16}\.(jpg|png|webp)$/', substr($old, 7))) @unlink($dir . '/' . substr($old, 7));
+        $old = ptCfg('pt_auth_bg'); if (str_starts_with($old, 'upload:') && preg_match('/^bg-[a-f0-9]{16}\.(jpg|png|webp)$/D', substr($old, 7))) @unlink($dir . '/' . substr($old, 7));
         setSetting('pt_auth_bg', 'upload:' . $name); adminLog('portal', 'đổi ảnh nền trang đăng nhập');
         out(['ok' => true, 'settings' => ptAdminSettings()]);
 

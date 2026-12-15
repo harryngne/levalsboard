@@ -267,7 +267,7 @@ function pxSftpMint(array $creds, string $actor): string {
 }
 function pxSftpFromToken(string $actor): \phpseclib3\Net\SFTP {
     $tok = (string)(input()['token'] ?? request()->input('token', ''));
-    if (!preg_match('/^[a-f0-9]{48}$/', $tok)) fail('Phiên tệp không hợp lệ — mở lại Tệp.', 401);
+    if (!preg_match('/^[a-f0-9]{48}$/D', $tok)) fail('Phiên tệp không hợp lệ — mở lại Tệp.', 401);
     $raw = \Illuminate\Support\Facades\Cache::get('vpn:sftp:' . $tok);
     $d = null; try { $d = $raw ? json_decode(\Illuminate\Support\Facades\Crypt::decryptString((string)$raw), true) : null; } catch (\Throwable $e) {}
     if (!is_array($d) || !hash_equals((string)($d['a'] ?? ''), $actor)) fail('Phiên tệp đã hết hạn — mở lại Tệp.', 401);
@@ -359,7 +359,7 @@ function pxSftpRoute(string $action, string $actor): never {
     case 'admin_px_ssh_sftp_chunk':
         requirePost();
         $id = (string)request()->input('upload_id', '');
-        if (!preg_match('/^[a-f0-9]{32}$/', $id)) fail('Mã tải lên không hợp lệ.');
+        if (!preg_match('/^[a-f0-9]{32}$/D', $id)) fail('Mã tải lên không hợp lệ.');
         $u = \Illuminate\Support\Facades\Cache::get("vpn:sftpup:$id");
         if (!is_array($u) || !hash_equals((string)$u['a'], $actor)) fail('Phiên tải lên đã hết hạn — chọn lại tệp.', 410);
         $idx = (int)request()->input('index', -1);

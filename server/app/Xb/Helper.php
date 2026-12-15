@@ -19,7 +19,7 @@ class Helper
             $src = is_array($g['proxies'] ?? null) ? $g['proxies'] : [];
             $isFilter = false; $list = [];
             foreach ($src as $e) {
-                if (is_string($e) && preg_match('/^@([A-Za-z]{2}(?:\|[A-Za-z]{2})*)$/', $e, $m)) {
+                if (is_string($e) && preg_match('/^@([A-Za-z]{2}(?:\|[A-Za-z]{2})*)$/D', $e, $m)) {
                     $isFilter = true; $want = explode('|', strtoupper($m[1]));
                     foreach ($proxies as $p) if (in_array($ccOf[$p] ?? '', $want, true) && !in_array($p, $list, true)) $list[] = $p;
                 } elseif (is_string($e) && $e !== '' && @preg_match($e, '') !== false) {
@@ -38,7 +38,7 @@ class Helper
     {
         return preg_replace_callback('/\$proxy_group\(([^)\r\n]*)\)(\s*,)?/u', function ($m) use ($names, $ccOf) {
             $arg = trim($m[1]);
-            if (preg_match('/^@([A-Za-z]{2}(?:\s*\|\s*[A-Za-z]{2})*)$/', $arg, $c)) {
+            if (preg_match('/^@([A-Za-z]{2}(?:\s*\|\s*[A-Za-z]{2})*)$/D', $arg, $c)) {
                 $want = array_map(fn($x) => strtoupper(trim($x)), explode('|', $c[1]));
                 $hit = array_values(array_filter($names, fn($n) => in_array($ccOf[$n] ?? '', $want, true)));
             } else {

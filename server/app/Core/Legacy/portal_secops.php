@@ -36,8 +36,8 @@ function secPermFor(string $a): ?array {
     if ($a === 'admin_px_settings') return $p('nodes', 'settings');
     if ($a === 'admin_px_stats') return $p('nodes', 'reports');
     if (str_starts_with($a, 'admin_px_')) return $p('nodes');
-    if ($a === 'admin_pt_stats') return $p('reports');
-    if (preg_match('/^admin_pt_(orders?|order_list|topups?|gift|withdraw|comms|shop|payos_hook|fx_refresh|plan_reset|invoice)/', $a)) return $p('billing');
+    if ($a === 'admin_pt_stats' || $a === 'admin_pt_cohort') return $p('reports');
+    if (preg_match('/^admin_pt_(orders?|order_list|topups?|gift|withdraw|comms|shop|payos_hook|fx_refresh|plan_reset|invoice|flash)/', $a)) return $p('billing');
     if (preg_match('/^admin_pt_(accounts?|assign|del|reset_log)/', $a)) return $p('customers');
     if (preg_match('/^admin_pt_(tickets?|ticket_reply|ai_reply)/', $a)) return $p('tickets');
     if (preg_match('/^admin_pt_(broadcast|asset_upload|bg_upload|ai_doc)/', $a) || str_starts_with($a, 'admin_theme')) return $p('content');
@@ -214,7 +214,7 @@ function secReport(string $kind): array {
             if (!$uid && ($e = trim((string)($_GET['q'] ?? ''))) !== '') {
                 $s = $pdo->prepare('SELECT px_user_id FROM pt_accounts WHERE email = ? AND px_user_id IS NOT NULL'); $s->execute([strtolower($e)]); $uid = (int)$s->fetchColumn();
                 if (!$uid) { $s = $pdo->prepare('SELECT id FROM px_users WHERE name = ?'); $s->execute([$e]); $uid = (int)$s->fetchColumn(); }
-                if (!$uid && preg_match('/^#?(\d+)$/', $e, $mm)) $uid = (int)$mm[1];
+                if (!$uid && preg_match('/^#?(\d+)$/D', $e, $mm)) $uid = (int)$mm[1];
                 if (!$uid) fail('Không tìm thấy khách này.', 404);
             }
             $days = max(7, min(90, (int)($_GET['days'] ?? 30)));
@@ -334,7 +334,7 @@ function secAdminRoute(string $action): never {
         $kind = in_array($in['kind'] ?? '', ['domain', 'keyword', 'regex', 'ip', 'protocol'], true) ? (string)$in['kind'] : 'domain';   // 2.55: + IP / dải IP, giao thức (levals-node ≥ 0.54)
         $pat = trim(mb_substr((string)($in['pattern'] ?? ''), 0, 500));
         if ($pat === '') fail('Nhập mẫu cần chặn.');
-        if ($kind === 'domain') { $pat = strtolower(trim(preg_replace('#^[a-z]+://#i', '', $pat), '/.* ')); if (!preg_match('/^[a-z0-9.-]+$/', $pat)) fail('Tên miền không hợp lệ (vd: example.com — tự khớp cả tên miền con).'); }
+        if ($kind === 'domain') { $pat = strtolower(trim(preg_replace('#^[a-z]+://#i', '', $pat), '/.* ')); if (!preg_match('/^[a-z0-9.-]+$/D', $pat)) fail('Tên miền không hợp lệ (vd: example.com — tự khớp cả tên miền con).'); }
         if ($kind === 'keyword') $pat = strtolower($pat);
         if ($kind === 'regex' && @preg_match('~' . str_replace('~', '\~', $pat) . '~i', '') === false) fail('Biểu thức chính quy không hợp lệ.');
         // 2.55: node dùng regex của Rust — không có nhìn trước / nhìn sau, tham chiếu ngược, nhóm nguyên tử (luật như vậy bị node bỏ qua)

@@ -27,7 +27,7 @@ const PX_NODE_LATEST_FLOOR = '0.41.0';
 function pxNodeLatestVersion(bool $forceRefresh = false): string {
     $best = PX_NODE_LATEST_FLOOR;
     $manual = preg_replace('/^v/i', '', trim((string)setting('px_node_latest', '')));
-    if (preg_match('/^\d+\.\d+\.\d+$/', $manual) && version_compare($manual, $best, '>')) {
+    if (preg_match('/^\d+\.\d+\.\d+$/D', $manual) && version_compare($manual, $best, '>')) {
         $best = $manual;
     }
     $cacheKey = 'px:gh_node_latest';
@@ -51,7 +51,7 @@ function pxNodeLatestVersion(bool $forceRefresh = false): string {
                 );
                 if ($st === 200 && is_array($j) && !empty($j['tag_name'])) {
                     $cand = preg_replace('/^v/i', '', trim((string)$j['tag_name']));
-                    if (preg_match('/^\d+\.\d+\.\d+$/', $cand)) $fetched = $cand;
+                    if (preg_match('/^\d+\.\d+\.\d+$/D', $cand)) $fetched = $cand;
                 }
             } catch (\Throwable $e) {}
             try {
@@ -60,7 +60,7 @@ function pxNodeLatestVersion(bool $forceRefresh = false): string {
             $ghVer = $fetched;
         }
     }
-    if (preg_match('/^\d+\.\d+\.\d+$/', $ghVer) && version_compare($ghVer, $best, '>')) {
+    if (preg_match('/^\d+\.\d+\.\d+$/D', $ghVer) && version_compare($ghVer, $best, '>')) {
         $best = $ghVer;
     }
     return $best;
@@ -90,12 +90,13 @@ function pxPendingRestOta(array $n): ?string {
     } catch (\Throwable $e) {
         return null;
     }
-    if (!preg_match('/^(\d+\.\d+\.\d+)(@quiet)?$/', $target, $tm)) return null;   // 2.50: "@quiet" = QuietUpdate (node ≥ 0.60)
+    if (!preg_match('/^(\d+\.\d+\.\d+)(@quiet|@rollback)?$/D', $target, $tm)) return null;   // 2.50: "@quiet" = QuietUpdate (node ≥ 0.60); 2.59: "@rollback" = quay về bản cũ (node ≥ 0.65)
     $cur = (string)($n['node_ver'] ?? '');
     if (preg_match('#levals-node/(\d+\.\d+\.\d+)#i', (string)($_SERVER['HTTP_USER_AGENT'] ?? ''), $uam)) {
         $cur = $uam[1];
     }
-    if ($cur !== '' && version_compare($cur, $tm[1], '>=')) {
+    $rb = ($tm[2] ?? '') === '@rollback';
+    if ($cur !== '' && ($rb ? version_compare($cur, $tm[1], '==') : version_compare($cur, $tm[1], '>='))) {
         try { \Illuminate\Support\Facades\Cache::forget("ota:rest:{$nid}"); } catch (\Throwable $e) {}
         return null;
     }
@@ -147,7 +148,7 @@ function pxNodeVpsIdentity(array $node, bool $allowDnsResolve = false): array {
             $norm = str_contains($h, ':') ? (@inet_ntop((string)@inet_pton($h)) ?: $h) : $h;
             return ['key' => 'ip:' . $norm, 'ip' => $norm];
         }
-    } elseif ($h !== '' && preg_match('/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/', $h)) {
+    } elseif ($h !== '' && preg_match('/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/D', $h)) {
         $ck = 'px:host_dns:' . md5($h);
         $cachedIp = null;
         try {
@@ -539,7 +540,7 @@ function pxCleanSettings(string $type, $in): array {
             $h = preg_replace('#^https?://#i', '', $h);
             $h = explode('/', $h, 2)[0];
             $h = explode(':', $h, 2)[0];
-            if ($h !== '' && preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/', $h) && !in_array($h, $pool, true)) {
+            if ($h !== '' && preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/D', $h) && !in_array($h, $pool, true)) {
                 $pool[] = $h;
             }
         }
@@ -729,7 +730,7 @@ function pxNodeRow(array $r): array {
     $rk = (string)($r['kernel'] ?? '');
     $r['kernel'] = in_array($rk, ['native', 'xray', 'singbox'], true) ? $rk : (!empty($r['node_ver']) ? 'native' : 'singbox');
     $r['default_out'] = (string)($r['default_out'] ?? '');
-    $r['country'] = preg_match('/^[A-Z]{2}$/', strtoupper((string)($r['country'] ?? ''))) ? strtoupper((string)$r['country']) : '';
+    $r['country'] = preg_match('/^[A-Z]{2}$/D', strtoupper((string)($r['country'] ?? ''))) ? strtoupper((string)$r['country']) : '';
     $r['machine_id'] = isset($r['machine_id']) && $r['machine_id'] !== null ? (int)$r['machine_id'] : null;
     $r['transfer_enable'] = isset($r['transfer_enable']) && $r['transfer_enable'] !== null ? (int)$r['transfer_enable'] : null;
     $r['rate_time_enable'] = !empty($r['rate_time_enable']); $r['rate_time_ranges'] = pxJ($r['rate_time_ranges'] ?? null, []);
@@ -887,6 +888,7 @@ function pxNodeConfig(array $node): array {
     if (($fo = array_values(array_filter(array_map('trim', explode(',', $foRaw)), 'strlen'))) !== []) $r['unlock_failover_outs'] = $fo;
     if (trim((string)($node['peak_hours'] ?? '')) !== '' && (int)($node['peak_cap_mbps'] ?? 0) > 0) { $r['peak_hours'] = (string)$node['peak_hours']; $r['peak_heavy_mbps'] = (int)$node['peak_heavy_mbps']; $r['peak_cap_mbps'] = (int)$node['peak_cap_mbps']; }
     if (!empty($node['device_swap'])) $r['device_swap'] = true;   // 2.52: nhường chỗ thiết bị (levals-node ≥ 0.62)
+    if (function_exists('geoNodeConfig')) geoNodeConfig($node, $r);   // 2.60: chặn theo quốc gia (levals-node ≥ 0.66)
     if (function_exists('auNodeConfig')) auNodeConfig($node, $r);   // 2.54: AbuseGuard, AutoTune, né chặn (levals-node ≥ 0.63)
     if (!empty($node['threat_block'])) { $r['threat_block'] = true; if (($tl = trim((string)setting('px_threat_lists', ''))) !== '') $r['threat_lists'] = $tl; }   // 2.50: ThreatShield
     if (($al = trim((string)setting('adblock_list', ''))) !== '') $r['adblock_list'] = $al;
@@ -920,7 +922,8 @@ function pxNodeUsersLoad(array $node): array {   // 11.50: node tắt → node k
     if (function_exists('insFamilyBlocked') && ($fb = insFamilyBlocked())) $sql .= ' AND id NOT IN (' . implode(',', $fb) . ')';   // 2.52: nhóm gia đình dùng hết lưu lượng chung
     $sql .= ' ORDER BY id';
     $s = db()->prepare($sql); $s->execute($args);
-    return array_map(fn($r) => ['id' => (int)$r['id'], 'uuid' => $r['uuid'], 'speed_limit' => (int)$r['speed_limit'], 'device_limit' => (int)$r['device_limit'], 'tcp_limit' => (int)($r['tcp_limit'] ?? 0)] + (!empty($r['ad']) ? ['adblock' => true] : []), $s->fetchAll());
+    $geoEx = function_exists('geoExemptFor') ? geoExemptFor($node) : [];   // 2.60: khách ngoại lệ chặn theo quốc gia
+    return array_map(fn($r) => ['id' => (int)$r['id'], 'uuid' => $r['uuid'], 'speed_limit' => (int)$r['speed_limit'], 'device_limit' => (int)$r['device_limit'], 'tcp_limit' => (int)($r['tcp_limit'] ?? 0)] + (!empty($r['ad']) ? ['adblock' => true] : []) + (isset($geoEx[(int)$r['id']]) ? ['geo_any' => true] : []), $s->fetchAll());
 }
 
 /* ======================= API cho node ======================= */
@@ -1072,7 +1075,7 @@ function pxTrafficIn(array $n, $data): void {
  *  Trả false khi lô đã được áp dụng trước đó. Lỗi khi áp dụng → bỏ dấu để lần gửi lại vẫn được cộng. */
 function pxPushOnce(array $n, $pushId, callable $apply): bool {
     $pushId = is_string($pushId) ? $pushId : '';
-    if ($pushId === '' || !preg_match('/^[A-Za-z0-9._:-]{1,80}$/', $pushId)) { $apply(); return true; }
+    if ($pushId === '' || !preg_match('/^[A-Za-z0-9._:-]{1,80}$/D', $pushId)) { $apply(); return true; }
     $key = 'vpn:pushid:' . (int)$n['id'] . ':' . $pushId;
     $cache = null;
     try { $cache = \Illuminate\Support\Facades\Cache::store(); if (!$cache->add($key, 1, 172800)) { pxLedgerBump((int)$n['id'], 'dup'); return false; } }
@@ -1188,8 +1191,8 @@ function pxExitClean($ex): ?array {
     if (!is_array($ex)) return null;
     $ip = (string)($ex['ip'] ?? '');
     $out = ['ip' => filter_var($ip, FILTER_VALIDATE_IP) ? $ip : null,
-        'loc' => preg_match('/^[A-Z]{2}$/', $l = strtoupper((string)($ex['loc'] ?? ''))) ? $l : null,
-        'colo' => preg_match('/^[A-Z0-9]{2,8}$/', $c = strtoupper((string)($ex['colo'] ?? ''))) ? $c : null,
+        'loc' => preg_match('/^[A-Z]{2}$/D', $l = strtoupper((string)($ex['loc'] ?? ''))) ? $l : null,
+        'colo' => preg_match('/^[A-Z0-9]{2,8}$/D', $c = strtoupper((string)($ex['colo'] ?? ''))) ? $c : null,
         'age_s' => max(0, (int)($ex['age_s'] ?? 0))];
     if (!empty($ex['error'])) $out['error'] = mb_substr((string)$ex['error'], 0, 160);
     return $out['ip'] || isset($out['error']) ? $out : null;
@@ -1226,7 +1229,7 @@ function pxStatus(array $n, $st, $metrics = null): void {
             'swap' => ['total' => (int)pxGet($st, 'swap.total', 0), 'used' => (int)pxGet($st, 'swap.used', 0)], 'disk' => ['total' => (int)pxGet($st, 'disk.total', 0), 'used' => (int)pxGet($st, 'disk.used', 0)], 'at' => gmdate('c')];
         db()->prepare('UPDATE px_nodes SET status = ? WHERE id = ?')->execute([json_encode($s), $n['id']]);
         $ver = (string)($st['version'] ?? '');
-        if ($ver !== '' && preg_match('/^[0-9][0-9A-Za-z.\-+]{0,30}$/', $ver) && $ver !== (string)($n['node_ver'] ?? ''))
+        if ($ver !== '' && preg_match('/^[0-9][0-9A-Za-z.\-+]{0,30}$/D', $ver) && $ver !== (string)($n['node_ver'] ?? ''))
             db()->prepare('UPDATE px_nodes SET node_ver = ? WHERE id = ?')->execute([$ver, $n['id']]);
         if (isset($st['wg']) && is_array($st['wg'])) {
             $ifs = [];
@@ -1446,7 +1449,7 @@ function pxNodeApi(string $what): never {
         case 'kconfig':   // 11.42: file cấu hình bổ sung của nhân (kernel.custom_config) — script đồng bộ trên máy node tải mỗi phút
             // 11.48: script v2 báo phiên bản + lần bắt tay cuối của từng card WireGuard kernel (wg=sgw5:1700000000,…)
             $wg = ['v' => (int)($_GET['v'] ?? 1), 'cc' => (int)($_GET['cc'] ?? 1), 'at' => gmdate('c'), 'ifs' => []];
-            foreach (explode(',', (string)($_GET['wg'] ?? '')) as $kv) if (preg_match('/^(sgw\d{1,6}):(\d{1,12})$/', $kv, $m)) $wg['ifs'][$m[1]] = (int)$m[2];
+            foreach (explode(',', (string)($_GET['wg'] ?? '')) as $kv) if (preg_match('/^(sgw\d{1,6}):(\d{1,12})$/D', $kv, $m)) $wg['ifs'][$m[1]] = (int)$m[2];
             db()->prepare('UPDATE px_nodes SET kcfg_at = ?, kcfg_wg = ? WHERE id = ?')->execute([lnow(), json_encode($wg), $n['id']]);
             $n['kcfg_at'] = lnow(); $n['kcfg_wg'] = $wg;
             throw new \App\Core\ApiResponse(new \Illuminate\Http\Response(json_encode(pxKernelCustom($n) ?: new \stdClass(), JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) . "\n", 200, ['Content-Type' => 'application/json', 'Cache-Control' => 'no-store']));
@@ -1474,7 +1477,7 @@ function pxResolve(array $n, array $byId): ?array {
     return $n;
 }
 /** 11.32: mã quốc gia (ISO 3166-1 alpha-2) → emoji cờ; tên đã có cờ ở đầu thì không gắn thêm */
-function pxFlag(string $cc): string { $cc = strtoupper($cc); if (!preg_match('/^[A-Z]{2}$/', $cc)) return ''; return mb_chr(0x1F1E6 + ord($cc[0]) - 65) . mb_chr(0x1F1E6 + ord($cc[1]) - 65); }
+function pxFlag(string $cc): string { $cc = strtoupper($cc); if (!preg_match('/^[A-Z]{2}$/D', $cc)) return ''; return mb_chr(0x1F1E6 + ord($cc[0]) - 65) . mb_chr(0x1F1E6 + ord($cc[1]) - 65); }
 function pxHasFlag(string $name): bool { return (bool)preg_match('/^\s*[\x{1F1E6}-\x{1F1FF}]{2}/u', $name); }
 /** Quốc gia theo IP của địa chỉ node (ipwho.is → country.is), nhớ 30 ngày */
 function pxGeo(string $host): string {
@@ -1482,16 +1485,16 @@ function pxGeo(string $host): string {
     if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) return '';
     return (string)cache()->remember('pxgeo:' . $ip, 30 * 86400, function () use ($ip) {
         [$st, , $j] = ptHttp('https://ipwho.is/' . rawurlencode($ip) . '?fields=success,country_code', 'GET', null, ['Accept: application/json'], 8);
-        if ($st === 200 && !empty($j['success']) && preg_match('/^[A-Z]{2}$/', (string)($j['country_code'] ?? ''))) return $j['country_code'];
+        if ($st === 200 && !empty($j['success']) && preg_match('/^[A-Z]{2}$/D', (string)($j['country_code'] ?? ''))) return $j['country_code'];
         [$st, , $j] = ptHttp('https://api.country.is/' . rawurlencode($ip), 'GET', null, ['Accept: application/json'], 8);
-        return $st === 200 && preg_match('/^[A-Z]{2}$/', (string)($j['country'] ?? '')) ? $j['country'] : '';
+        return $st === 200 && preg_match('/^[A-Z]{2}$/D', (string)($j['country'] ?? '')) ? $j['country'] : '';
     });
 }
 /** Quốc gia theo IP CHỈ đọc từ cache (không gọi HTTP) — dùng cho danh sách dài (log tải link) để không nghẽn */
 function pxGeoCached(string $ip): string {
     if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) return '';
     $v = cache()->get('pxgeo:' . $ip);
-    return (is_string($v) && preg_match('/^[A-Z]{2}$/', $v)) ? $v : '';
+    return (is_string($v) && preg_match('/^[A-Z]{2}$/D', $v)) ? $v : '';
 }
 function pxUserServers(array $u): array {
     $out = []; $all = pxNodes(); $byId = array_column($all, null, 'id');
@@ -1532,6 +1535,10 @@ function pxSmartOrder(array $servers, ?array $u = null): array {
     $now = time();
     $cc = function_exists('ptVisitorCountry') ? (string)(ptVisitorCountry() ?? '') : '';
     $aff = function_exists('auSubAffinity') ? auSubAffinity($u, clientIp()) : [];   // 2.56: link cá nhân hoá
+    $car = function_exists('nxCarrierOf') ? nxCarrierOf(clientIp()) : null;   // 2.59: tự né node đang bị nhà mạng của khách chặn
+    $blk = function_exists('flCarrierBlocked') ? flCarrierBlocked($car) : [];
+    if ($blk && function_exists('flCarrierGood')) foreach (flCarrierGood($car) as $gid => $cnt) $aff[(int)$gid] = max($aff[(int)$gid] ?? 0, 2.5);   // node khách cùng nhà mạng đang vào được
+    if ($u && function_exists('nxPrefNodes')) foreach (array_reverse(nxPrefNodes((int)$u['id'])) as $i => $pid) $aff[$pid] = 3 + $i;   // 2.58: node khách tự đo & chọn — xếp trên mọi node đã học
     $scored = [];
     foreach ($servers as $i => $n) {
         $lc = $n['__last_check'] ?? null;
@@ -1546,7 +1553,8 @@ function pxSmartOrder(array $servers, ?array $u = null): array {
             'cpu' => (float)($n['__cpu'] ?? 0),
             'sort' => (int)($n['sort'] ?? 0),
             'q' => $n['__q'] ?? null,
-            'aff' => (int)round(4 * ($aff[(int)$n['id']] ?? $aff[(int)($n['parent_id'] ?? 0)] ?? 0)),   // 0..4: khách / người cùng dải mạng hay dùng node này
+            'aff' => (int)round(4 * ($aff[(int)$n['id']] ?? $aff[(int)($n['parent_id'] ?? 0)] ?? 0)),   // 0..4 đã học; node khách chọn: 12+
+            'blk' => isset($blk[(int)$n['id']]) || isset($blk[(int)($n['parent_id'] ?? 0)]) ? 1 : 0,   // 0..4: khách / người cùng dải mạng hay dùng node này
         ];
     }
     // 2.48: xếp theo chất lượng (LatencyWatch) — gom theo bậc 50 ms để chênh lệch nhỏ không lấn thứ tự theo tải; node chưa có số liệu lấy mức giữa
@@ -1558,9 +1566,9 @@ function pxSmartOrder(array $servers, ?array $u = null): array {
         $scored = array_values(array_filter($scored, fn($x) => $x['alive'] || $x['known'] === 0));
     }
     usort($scored, fn($a, $b) =>
-        [$b['alive'], $b['known'], $b['aff'], $b['same'], $a['qb'], $a['load'], $a['cpu'], $a['sort'], $a['i']]
+        [$a['blk'], $b['alive'], $b['known'], $b['aff'], $b['same'], $a['qb'], $a['load'], $a['cpu'], $a['sort'], $a['i']]
         <=>
-        [$a['alive'], $a['known'], $a['aff'], $a['same'], $b['qb'], $b['load'], $b['cpu'], $b['sort'], $b['i']]
+        [$b['blk'], $a['alive'], $a['known'], $a['aff'], $a['same'], $b['qb'], $b['load'], $b['cpu'], $b['sort'], $b['i']]
     );
     return array_map(function ($x) { $n = $x['n']; unset($n['__last_check'], $n['__load'], $n['__cpu']); return $n; }, $scored);
 }
@@ -1872,7 +1880,7 @@ function pxSubName(): string { return (string)setting('px_sub_title', '') ?: ((s
  *    (đường dẫn này và /s/<token> luôn còn chạy, như route client.subscribe.legacy của Xboard)
  *  - px_sub_url (Xboard subscribe_url): một hoặc nhiều tên miền, ngăn bởi dấu phẩy → mỗi lần lấy link chọn ngẫu nhiên một;
  *    hỗ trợ mẫu [số-số] và [uuid] trong tên miền (Helper::replaceByPattern), vd https://s[1-9].example.com */
-function pxSubPath(): string { $p = strtolower(trim((string)setting('px_sub_path', ''), '/ ')); return preg_match('/^[a-z0-9][a-z0-9_-]{0,31}$/', $p) ? $p : ''; }
+function pxSubPath(): string { $p = strtolower(trim((string)setting('px_sub_path', ''), '/ ')); return preg_match('/^[a-z0-9][a-z0-9_-]{0,31}$/D', $p) ? $p : ''; }
 function pxSubUrls(): array { return array_values(array_filter(array_map(fn($x) => rtrim(trim($x), '/'), explode(',', (string)setting('px_sub_url', ''))))); }
 function pxSubPattern(string $s): string {
     $s = preg_replace_callback('/\[(\d+)-(\d+)\]/', function ($m) { [$a, $b] = [(int)$m[1], (int)$m[2]]; if ($a > $b) [$a, $b] = [$b, $a]; return (string)random_int($a, $b); }, $s);
@@ -1901,7 +1909,98 @@ function pxUserRow(array $r): array {
     $r['enabled'] = (bool)$r['enabled'];
     return $r;
 }
-function pxUserByToken(string $t): ?array { if (!preg_match('/^[a-f0-9]{32}$/', $t)) return null; $s = db()->prepare('SELECT * FROM px_users WHERE token = ?'); $s->execute([$t]); $r = $s->fetch(); return $r ? pxUserRow($r) : null; }
+/* ===== 2.57 · SNI / Host riêng của khách (khách dùng gói ưu đãi của nhà mạng / CDN riêng) ===== */
+/** Bật tính năng? (Quản lý node → Cài đặt) */
+function pxCustomSniOn(): bool { return setting('px_custom_sni', '0') === '1'; }
+/** Tên miền gợi ý admin đặt sẵn (tối đa 30) */
+function pxCustomSniHosts(): array {
+    $o = [];   // tên miền gợi ý; tên miền trong pool SNI của node REALITY thêm ở pxCustomSniRealityHosts()
+    foreach (preg_split('/[\s,]+/', strtolower((string)setting('px_custom_sni_hosts', ''))) as $h) if (pxCustomSniValid($h) && !in_array($h, $o, true)) $o[] = $h;
+    return array_slice($o, 0, 30);
+}
+function pxCustomSniValid(string $h): bool {
+    return strlen($h) <= 253 && (bool)preg_match('/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/D', $h);
+}
+/** Tên miền khách dùng được cho node REALITY (gộp pool SNI của các node REALITY đang hiện) */
+function pxCustomSniRealityHosts(): array {
+    $o = [];
+    foreach (pxNodes() as $n) if (!empty($n['show']) && empty($n['disabled']) && pxCustomSniKind($n) === 'reality') foreach (pxRealityNames((array)$n['protocol_settings']) as $h) if (!in_array($h, $o, true)) $o[] = $h;
+    return array_slice($o, 0, 40);
+}
+/** Cấu hình của khách: ['sni' => '', 'mode' => add|replace, 'part' => both|sni|host] */
+function pxCustomSniOf(int $pxUserId): array {
+    $def = ['sni' => '', 'mode' => 'add', 'part' => 'both'];
+    if (!function_exists('insCol') || !insCol('px_users', 'custom_sni')) return $def;
+    $s = db()->prepare('SELECT custom_sni, custom_sni_mode, custom_sni_part FROM px_users WHERE id = ?'); $s->execute([$pxUserId]); $r = $s->fetch();
+    if (!$r) return $def;
+    return ['sni' => (string)($r['custom_sni'] ?? ''), 'mode' => ($r['custom_sni_mode'] ?? '') === 'replace' ? 'replace' : 'add',
+        'part' => in_array($r['custom_sni_part'] ?? '', ['sni', 'host'], true) ? $r['custom_sni_part'] : 'both'];
+}
+/** Node dùng được SNI riêng? REALITY: chỉ khi tên miền nằm trong danh sách SNI (server_name / pool) của node — node chỉ nhận
+ *  SNI đã khai báo và tự nối dest tới đúng tên miền đó (levals-node SNI Pool). Node không TLS chỉ đổi được Host */
+function pxCustomSniKind(array $sv): ?string {
+    $t = (string)($sv['type'] ?? ''); $ps = (array)($sv['protocol_settings'] ?? []);
+    if (in_array($t, ['vmess', 'vless', 'trojan'], true)) {
+        $tls = (int)($ps['tls'] ?? ($t === 'trojan' ? 1 : 0));
+        if ($tls === 2) return 'reality';
+        return $tls === 1 || $t === 'trojan' ? 'tls_settings' : 'plain';
+    }
+    if (in_array($t, ['hysteria', 'tuic', 'anytls'], true)) {
+        if ($t === 'anytls' && (int)($ps['tls_mode'] ?? 1) === 2) return 'reality';
+        return 'tls';
+    }
+    return null;
+}
+/** Danh sách SNI node REALITY chấp nhận (chữ thường) */
+function pxRealityNames(array $ps): array {
+    $r = (array)($ps['reality_settings'] ?? []);
+    $o = array_merge([(string)($r['server_name'] ?? '')], array_map('strval', (array)($r['server_name_pool'] ?? [])));
+    return array_values(array_unique(array_filter(array_map(fn($x) => strtolower(trim($x)), $o), 'strlen')));
+}
+/** Áp SNI / Host riêng vào danh sách node của khách: thêm bản sao (mặc định) hoặc thay luôn */
+function pxCustomSniApply(array $servers, array $u): array {
+    if (!$servers || !pxCustomSniOn()) return $servers;
+    $c = pxCustomSniOf((int)$u['id']); $sni = $c['sni'];
+    if ($sni === '' || !pxCustomSniValid($sni)) return $servers;
+    $only = setting('px_custom_sni_only', '0') === '1';
+    if ($only && !in_array($sni, pxCustomSniHosts(), true) && !in_array($sni, pxCustomSniRealityHosts(), true)) return $servers;   // admin chỉ cho dùng tên miền trong danh sách
+    $setSni = $c['part'] !== 'host'; $setHost = $c['part'] !== 'sni';
+    $out = [];
+    foreach ($servers as $sv) {
+        $kind = pxCustomSniKind($sv);
+        if ($kind === 'reality') {   // REALITY: chỉ đổi SNI khi node đã khai báo tên miền này trong pool; không cần bỏ qua chứng chỉ
+            $ps = (array)($sv['protocol_settings'] ?? []);
+            if (!$setSni || !in_array($sni, pxRealityNames($ps), true) || strtolower((string)($ps['reality_settings']['server_name'] ?? '')) === $sni) { $out[] = $sv; continue; }
+            $x = $sv; $ps['reality_settings']['server_name'] = $sni; $x['protocol_settings'] = $ps;
+            if ($c['mode'] === 'replace') { $out[] = $x; continue; }
+            $out[] = $sv; $x['name'] = (string)$sv['name'] . ' · ' . $sni; $out[] = $x;
+            continue;
+        }
+        if ($kind === null || ($kind === 'plain' && !$setHost)) { $out[] = $sv; continue; }
+        $x = $sv; $ps = (array)($x['protocol_settings'] ?? []);
+        if ($setSni && $kind !== 'plain') {
+            $ps[$kind] = (array)($ps[$kind] ?? []);
+            $ps[$kind]['server_name'] = $sni;
+            $ps[$kind]['allow_insecure'] = true;   // chứng chỉ máy chủ không khớp tên miền mới
+            if (in_array($x['type'], ['hysteria', 'tuic', 'trojan'], true)) $x['server_name'] = $sni;
+        }
+        if ($setHost && in_array($x['type'], ['vmess', 'vless', 'trojan'], true)) {
+            $net = (string)($ps['network'] ?? 'tcp'); $ns = (array)($ps['network_settings'] ?? []);
+            if ($net === 'ws') $ns['headers'] = array_merge((array)($ns['headers'] ?? []), ['Host' => $sni]);
+            elseif (in_array($net, ['httpupgrade', 'xhttp', 'h2', 'http'], true)) $ns['host'] = $net === 'h2' || $net === 'http' ? [$sni] : $sni;
+            elseif ($net === 'tcp' && (($ns['header']['type'] ?? '') === 'http')) $ns['header']['request']['headers']['Host'] = [$sni];
+            $ps['network_settings'] = $ns;
+        }
+        $x['protocol_settings'] = $ps;
+        if ($c['mode'] === 'replace') { $out[] = $x; continue; }
+        $out[] = $sv;
+        $x['name'] = (string)$sv['name'] . ' · ' . $sni;
+        $out[] = $x;
+    }
+    return $out;
+}
+
+function pxUserByToken(string $t): ?array { if (!preg_match('/^[a-f0-9]{32}$/D', $t)) return null; $s = db()->prepare('SELECT * FROM px_users WHERE token = ?'); $s->execute([$t]); $r = $s->fetch(); return $r ? pxUserRow($r) : null; }
 
 /** /api/v1/client/subscribe?token=… (hoặc /s/{token} cũ): tự chọn định dạng theo app (hoặc ?flag=clash|singbox|base64) */
 /** 11.37 · Kiểm tra mẫu cấu hình trước khi lưu (JSON sing-box, YAML Clash/Stash, mục [Proxy] của Surge/Surfboard) */
@@ -1936,6 +2035,7 @@ function pxSubBuild(array $u): \Symfony\Component\HttpFoundation\Response {
         }
     }
     unset($sv);
+    $servers = pxCustomSniApply($servers, $u);   // 2.57: SNI / Host riêng do khách tự đặt
     // 11.32: gắn emoji cờ trước tên node (Shadowrocket, Clash, sing-box… lấy cờ ở đầu tên làm biểu tượng) — tắt bằng px_flag_name = 0
     if ((string)setting('px_flag_name', '1') === '1') foreach ($servers as &$sv) { if (($f = pxFlag((string)($sv['country'] ?? ''))) !== '' && !pxHasFlag((string)$sv['name'])) $sv['name'] = $f . ' ' . $sv['name']; } unset($sv);
     $exp = $u['expired_at'] ? strtotime($u['expired_at'] . ' UTC') : 0;
@@ -2213,7 +2313,7 @@ function pxRealityRotate(): array {
             foreach ((array)($r['server_name_pool'] ?? []) as $x) {
                 $h = strtolower(trim((string)$x));
                 $h = explode(':', explode('/', preg_replace('#^https?://#i', '', $h), 2)[0], 2)[0];
-                if ($h !== '' && preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/', $h) && !in_array($h, $pool, true)) $pool[] = $h;
+                if ($h !== '' && preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/D', $h) && !in_array($h, $pool, true)) $pool[] = $h;
             }
             if (count($pool) < 2) continue;
             $cur = strtolower(trim((string)($r['server_name'] ?? '')));
@@ -2272,7 +2372,7 @@ function pxKernelCustom(array $n): array {
             // nếu không sẽ vòng lặp: muốn tra tên miền phải qua đường hầm, mà đường hầm cần tên miền mới lên được
             $hosts = [];
             foreach (pxoAll() as $o) { $h = trim((string)($o['settings']['address'] ?? ''), '[] ');
-                if ($h !== '' && !filter_var($h, FILTER_VALIDATE_IP) && preg_match('/^[a-z0-9.-]+$/i', $h)) $hosts['full:' . strtolower($h)] = 1; }
+                if ($h !== '' && !filter_var($h, FILTER_VALIDATE_IP) && preg_match('/^[a-z0-9.-]+$/iD', $h)) $hosts['full:' . strtolower($h)] = 1; }
             if ($hosts) array_unshift($servers, ['address' => 'localhost', 'domains' => array_keys($hosts), 'skipFallback' => true]);
             // 2.1.7: DNS đi qua đường ra xa (vd router nhà ở Mỹ, ~220 ms) → mỗi tên miền mới chậm thêm 1 vòng. Giảm bằng:
             //  serveStale + serveExpiredTTL: bản ghi hết hạn vẫn trả ngay (tra lại ngầm) → tên miền đã gặp không phải chờ;
@@ -2494,6 +2594,8 @@ function proxyRoute(string $action): void {
                 'sub_smart' => setting('px_sub_smart', '1') === '1', 'sub_dead_sec' => (int)setting('px_sub_dead_sec', '600'),
                 'fraud_auto' => setting('px_fraud_auto', '0') === '1', 'fraud_auto_min' => (int)setting('px_fraud_auto_min', '80'),
                 'sni_spread' => setting('px_sni_spread', '0') === '1',
+                'custom_sni' => pxCustomSniOn(), 'custom_sni_hosts' => implode(', ', pxCustomSniHosts()), 'custom_sni_only' => setting('px_custom_sni_only', '0') === '1',   // 2.57
+                'custom_sni_tags' => function_exists('nxSniTags') ? nxSniTags() : [], 'carriers' => function_exists('nxCarriers') ? array_map(fn($k, $c) => ['key' => $k, 'name' => $c['name']], array_keys(nxCarriers()), nxCarriers()) : [],   // 2.58
                 'pulse_alert' => setting('px_pulse_alert', '1') === '1', 'threat_lists' => (string)setting('px_threat_lists', ''),   // 2.50 'pulse_probe_min' => (int)setting('px_pulse_probe_min', '50'), 'pulse_fail_min' => (int)setting('px_pulse_fail_min', '3'),
                 // 11.26: mẫu cấu hình đầy đủ theo từng app như Xboard (v2_subscribe_templates) — trống = mẫu mặc định
                 'tpl' => array_combine(PX_TPL_NAMES, array_map(fn($n) => (string)setting('px_tpl_full_' . $n, ''), PX_TPL_NAMES)),
@@ -2544,7 +2646,7 @@ function proxyRoute(string $action): void {
         $type = pxNormType((string)($in['type'] ?? '')); if (!$type || $type === '__bad') fail('Chọn giao thức.');
         $name = trim(lstr('name', 80)); if ($name === '') fail('Nhập tên node.');
         $host = trim(lstr('host', 255)); if ($host === '' || preg_match('/[\s\/]/', $host)) fail('Địa chỉ node không hợp lệ (tên miền hoặc IP, không có http://).');
-        $port = trim((string)($in['port'] ?? '')); if (!preg_match('/^\d{1,5}(-\d{1,5})?$/', $port)) fail('Cổng kết nối không hợp lệ (vd 443 hoặc 20000-30000).');
+        $port = trim((string)($in['port'] ?? '')); if (!preg_match('/^\d{1,5}(-\d{1,5})?$/D', $port)) fail('Cổng kết nối không hợp lệ (vd 443 hoặc 20000-30000).');
         $sp = (int)($in['server_port'] ?? 0); if ($sp < 1 || $sp > 65535) fail('Cổng lắng nghe trên node không hợp lệ.');
         $ps = pxCleanSettings($type, $in['protocol_settings'] ?? []);
         if ($type === 'wireguard' && !pxWgKey((string)($ps['private_key'] ?? ''))) $ps['private_key'] = base64_encode(random_bytes(32));   // khoá riêng node WireGuard
@@ -2576,7 +2678,7 @@ function proxyRoute(string $action): void {
         }
         if (array_key_exists('dns_cfg', $in)) {   // 11.42
             $d = is_array($in['dns_cfg']) ? $in['dns_cfg'] : [];
-            $servers = array_values(array_slice(array_filter(array_map(fn($x) => trim((string)$x), (array)($d['servers'] ?? [])), fn($x) => preg_match('#^[A-Za-z0-9.:\[\]/_+-]{2,200}$#', $x)), 0, 6));
+            $servers = array_values(array_slice(array_filter(array_map(fn($x) => trim((string)$x), (array)($d['servers'] ?? [])), fn($x) => preg_match('#^[A-Za-z0-9.:\[\]/_+-]{2,200}$#D', $x)), 0, 6));
             $extra = trim((string)($d['extra'] ?? ''));
             if ($extra !== '' && !is_array(json_decode($extra, true))) fail('JSON nâng cao của DNS không hợp lệ.');
             $cfg = ['mode' => ($d['mode'] ?? '') === 'out' ? 'out' : 'off', 'out' => mb_substr(trim((string)($d['out'] ?? '')), 0, 64), 'servers' => $servers, 'ipv4' => !empty($d['ipv4']), 'extra' => mb_substr($extra, 0, 20000)];
@@ -2595,20 +2697,20 @@ function proxyRoute(string $action): void {
             db()->prepare('UPDATE px_nodes SET fair_share_mbps = ?, access_trail = ? WHERE id = ?')->execute([$fs, !empty($in['access_trail']) && !$parent ? 1 : 0, $id]);
         }
         if (array_key_exists('peak_hours', $in) && function_exists('insCol') && insCol('px_nodes', 'unlock_fo_outs')) {   // 2.51: giờ cao điểm (UTC) + mở khoá dự phòng
-            $ph = []; foreach (preg_split('/[\s,;]+/', (string)$in['peak_hours']) as $rg) { if ($rg === '') continue; if (!preg_match('/^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/', $rg)) fail('Giờ cao điểm dạng HH:MM-HH:MM (vd 19:00-23:00).'); $ph[] = $rg; }
+            $ph = []; foreach (preg_split('/[\s,;]+/', (string)$in['peak_hours']) as $rg) { if ($rg === '') continue; if (!preg_match('/^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/D', $rg)) fail('Giờ cao điểm dạng HH:MM-HH:MM (vd 19:00-23:00).'); $ph[] = $rg; }
             $heavy = max(0, min(10000, (int)($in['peak_heavy_mbps'] ?? 0))); $cap = max(0, min(10000, (int)($in['peak_cap_mbps'] ?? 0)));
             if ($ph && (!$heavy || !$cap || $cap >= $heavy)) fail('Giờ cao điểm: nhập ngưỡng tải nặng và mức hạ (mức hạ phải nhỏ hơn ngưỡng).');
-            $fo = trim((string)($in['unlock_fo_outs'] ?? '')) === '*' ? ['*'] : array_slice(array_values(array_unique(array_filter(array_map('trim', preg_split('/[\s,]+/', (string)($in['unlock_fo_outs'] ?? ''))), fn($x) => preg_match('/^[A-Za-z0-9_.\-]{1,64}$/', $x)))), 0, 6);   // 2.56: '*' = tự động
+            $fo = trim((string)($in['unlock_fo_outs'] ?? '')) === '*' ? ['*'] : array_slice(array_values(array_unique(array_filter(array_map('trim', preg_split('/[\s,]+/', (string)($in['unlock_fo_outs'] ?? ''))), fn($x) => preg_match('/^[A-Za-z0-9_.\-]{1,64}$/D', $x)))), 0, 6);   // 2.56: '*' = tự động
             db()->prepare('UPDATE px_nodes SET peak_hours = ?, peak_heavy_mbps = ?, peak_cap_mbps = ?, unlock_fo_outs = ? WHERE id = ?')->execute([$parent ? null : (implode(',', array_slice($ph, 0, 8)) ?: null), $heavy, $cap, $parent || !$fo ? null : implode(',', $fo), $id]);
         }
         if (array_key_exists('auto_evade', $in) && function_exists('insCol') && insCol('px_nodes', 'auto_evade')) {   // 2.54: levals-node 0.63
-            $ep = []; foreach (preg_split('/[\s,]+/', (string)($in['evade_ports'] ?? '')) as $x) { if ($x === '') continue; if (strtolower($x) === 'auto') { $ep = ['auto']; break; } if (!preg_match('/^\d{1,5}(-\d{1,5})?$/', $x)) fail('Cổng dự phòng: số hoặc khoảng, vd 443, 8443, 2053-2096.'); $ep[] = $x; }
+            $ep = []; foreach (preg_split('/[\s,]+/', (string)($in['evade_ports'] ?? '')) as $x) { if ($x === '') continue; if (strtolower($x) === 'auto') { $ep = ['auto']; break; } if (!preg_match('/^\d{1,5}(-\d{1,5})?$/D', $x)) fail('Cổng dự phòng: số hoặc khoảng, vd 443, 8443, 2053-2096.'); $ep[] = $x; }
             db()->prepare('UPDATE px_nodes SET abuse_guard = ?, abuse_minutes = ?, auto_tune = ?, auto_evade = ?, evade_ports = ? WHERE id = ?')->execute([
                 !empty($in['abuse_guard']) && !$parent ? 1 : 0, max(5, min(1440, (int)($in['abuse_minutes'] ?? 30) ?: 30)), !empty($in['auto_tune']) && !$parent ? 1 : 0, !empty($in['auto_evade']) && !$parent ? 1 : 0, $parent || !$ep ? null : implode(',', array_slice($ep, 0, 20)), $id]);
         }
         if (array_key_exists('smart_qos', $in) && function_exists('insCol') && insCol('px_nodes', 'smart_qos')) {   // 2.56: levals-node 0.64
             $so = trim((string)($in['smart_outs'] ?? ''));
-            $so = $so === '*' ? '*' : implode(',', array_slice(array_values(array_unique(array_filter(array_map('trim', preg_split('/[\s,]+/', $so)), fn($x) => preg_match('/^[A-Za-z0-9_.\-]{1,64}$/', $x)))), 0, 8));
+            $so = $so === '*' ? '*' : implode(',', array_slice(array_values(array_unique(array_filter(array_map('trim', preg_split('/[\s,]+/', $so)), fn($x) => preg_match('/^[A-Za-z0-9_.\-]{1,64}$/D', $x)))), 0, 8));
             $em = in_array($in['evade_mode'] ?? '', ['block', 'hop'], true) ? $in['evade_mode'] : 'block';
             db()->prepare('UPDATE px_nodes SET smart_outs = ?, smart_qos = ?, sni_check = ?, evade_mode = ?, hop_hours = ? WHERE id = ?')->execute([
                 $parent || $so === '' ? null : $so, !empty($in['smart_qos']) && !$parent ? 1 : 0, !empty($in['sni_check']) && !$parent ? 1 : 0, $em, max(1, min(168, (int)($in['hop_hours'] ?? 24) ?: 24)), $id]);
@@ -2617,7 +2719,7 @@ function proxyRoute(string $action): void {
             db()->prepare('UPDATE px_nodes SET device_swap = ? WHERE id = ?')->execute([!empty($in['device_swap']) && !$parent ? 1 : 0, $id]);
         if (array_key_exists('threat_block', $in) && function_exists('insCol') && insCol('px_nodes', 'threat_block'))   // 2.50: ThreatShield
             db()->prepare('UPDATE px_nodes SET threat_block = ? WHERE id = ?')->execute([!empty($in['threat_block']) && !$parent ? 1 : 0, $id]);
-        if (array_key_exists('country', $in)) { $cc = strtoupper(trim((string)$in['country'])); db()->prepare('UPDATE px_nodes SET country = ? WHERE id = ?')->execute([preg_match('/^[A-Z]{2}$/', $cc) ? $cc : null, $id]); }   // 11.32
+        if (array_key_exists('country', $in)) { $cc = strtoupper(trim((string)$in['country'])); db()->prepare('UPDATE px_nodes SET country = ? WHERE id = ?')->execute([preg_match('/^[A-Z]{2}$/D', $cc) ? $cc : null, $id]); }   // 11.32
         if (array_key_exists('machine_id', $in)) { $mid = (int)$in['machine_id']; db()->prepare('UPDATE px_nodes SET machine_id = ? WHERE id = ?')->execute([$mid && !$parent && pxMachine($mid) ? $mid : null, $id]); }   // 11.13
         // 11.27 (như Xboard): hạn mức lưu lượng riêng (GB, trống / 0 = không giới hạn) + hệ số theo khung giờ
         if (array_key_exists('transfer_gb', $in)) { $gb = (float)($in['transfer_gb'] ?? 0); db()->prepare('UPDATE px_nodes SET transfer_enable = ? WHERE id = ?')->execute([$gb > 0 && !$parent ? (int)round($gb * 1073741824) : null, $id]); }
@@ -2625,7 +2727,7 @@ function proxyRoute(string $action): void {
             $ranges = [];
             foreach (array_slice((array)($in['rate_time_ranges'] ?? []), 0, 24) as $r) {
                 $a = (string)($r['start'] ?? ''); $b = (string)($r['end'] ?? '');
-                if (!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $a) || !preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $b)) fail('Khung giờ phải dạng HH:MM (vd 08:00 – 23:59).');
+                if (!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/D', $a) || !preg_match('/^([01]\d|2[0-3]):[0-5]\d$/D', $b)) fail('Khung giờ phải dạng HH:MM (vd 08:00 – 23:59).');
                 $ranges[] = ['start' => $a, 'end' => $b, 'rate' => max(0, min(100, (float)($r['rate'] ?? 1)))];
             }
             $on = !empty($in['rate_time_enable']) && $ranges && !$parent;
@@ -2707,7 +2809,7 @@ function proxyRoute(string $action): void {
         if (!empty($in['check_only'])) {
             out(['ok' => true, 'version' => $latest]);
         }
-        if (!preg_match('/^\d+\.\d+\.\d+$/', $latest)) fail('Không xác định được phiên bản levals-node mới nhất hợp lệ.');
+        if (!preg_match('/^\d+\.\d+\.\d+$/D', $latest)) fail('Không xác định được phiên bản levals-node mới nhất hợp lệ.');
         $targetId = (int)($in['id'] ?? 0);
         $rawAll = pxNodes();
         $rawById = array_column($rawAll, null, 'id');
@@ -3015,7 +3117,7 @@ function proxyRoute(string $action): void {
     case 'admin_px_ech_key':   // 11.27: tạo cặp khoá ECH (X25519) như server/manage/generateEchKey của Xboard
         requireAdmin(); requirePost();
         $pub = strtolower(trim(lstr('public_name', 253))) ?: 'ech.example.com';
-        if (!preg_match('/^[a-z0-9.-]{1,253}$/', $pub)) fail('Tên miền công khai (public name) không hợp lệ.');
+        if (!preg_match('/^[a-z0-9.-]{1,253}$/D', $pub)) fail('Tên miền công khai (public name) không hợp lệ.');
         if (!function_exists('sodium_crypto_scalarmult_base')) fail('Máy chủ thiếu tiện ích sodium của PHP.', 500);
         out(pxEchKeys($pub));
 
@@ -3092,7 +3194,7 @@ function proxyRoute(string $action): void {
         $vals = [$name, $gid, $te, $exp, max(0, (int)($in['speed_limit'] ?? 0)), max(0, (int)($in['device_limit'] ?? 0)), max(0, (int)($in['tcp_limit'] ?? 0)), max(0, min(28, (int)($in['reset_day'] ?? 0))), !empty($in['enabled']) ? 1 : 0, trim(lstr('note', 300)) ?: null, lnow()];
         if ($id) { db()->prepare('UPDATE px_users SET name=?, group_id=?, transfer_enable=?, expired_at=?, speed_limit=?, device_limit=?, tcp_limit=?, reset_day=?, enabled=?, note=?, updated_at=? WHERE id = ?')->execute([...$vals, $id]); adminLog('px_user', "sửa người dùng proxy #$id $name"); }
         else {
-            $uuid = !empty($in['uuid']) && preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', (string)$in['uuid']) ? strtolower((string)$in['uuid']) : pxUuid();
+            $uuid = !empty($in['uuid']) && preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iD', (string)$in['uuid']) ? strtolower((string)$in['uuid']) : pxUuid();
             db()->prepare('INSERT INTO px_users (name, group_id, transfer_enable, expired_at, speed_limit, device_limit, tcp_limit, reset_day, enabled, note, updated_at, uuid, token, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
                 ->execute([...$vals, $uuid, bin2hex(random_bytes(16)), lnow()]);
             $id = (int)db()->lastInsertId(); adminLog('px_user', "thêm người dùng proxy #$id $name");
@@ -3192,11 +3294,11 @@ function proxyRoute(string $action): void {
         foreach (['push_interval' => 'px_push', 'pull_interval' => 'px_pull'] as $k => $s) if (isset($in[$k])) setSetting($s, (string)max(10, min(3600, (int)$in[$k])));
         if (array_key_exists('sub_url', $in)) {
             $list = array_values(array_filter(array_map(fn($x) => rtrim(trim($x), '/'), preg_split('/[,\n]+/', (string)$in['sub_url']))));
-            foreach ($list as $v) if (!preg_match('#^https?://[a-z0-9.\-\[\]]+(:\d+)?$#i', $v)) fail('Mỗi tên miền link đăng ký phải dạng https://ten-mien (nhiều tên miền ngăn bằng dấu phẩy)');
+            foreach ($list as $v) if (!preg_match('#^https?://[a-z0-9.\-\[\]]+(:\d+)?$#iD', $v)) fail('Mỗi tên miền link đăng ký phải dạng https://ten-mien (nhiều tên miền ngăn bằng dấu phẩy)');
             setSetting('px_sub_url', implode(',', $list));
         }
         if (array_key_exists('ws_on', $in)) setSetting('px_ws_on', !empty($in['ws_on']) ? '1' : '0');
-        if (array_key_exists('ws_url', $in)) { $v = trim((string)$in['ws_url']); if ($v !== '' && !preg_match('#^wss?://[a-z0-9.\-]+(:\d+)?(/[^\s]*)?$#i', $v)) fail('Địa chỉ WebSocket phải dạng wss://ten-mien/ws'); setSetting('px_ws_url', $v); }
+        if (array_key_exists('ws_url', $in)) { $v = trim((string)$in['ws_url']); if ($v !== '' && !preg_match('#^wss?://[a-z0-9.\-]+(:\d+)?(/[^\s]*)?$#iD', $v)) fail('Địa chỉ WebSocket phải dạng wss://ten-mien/ws'); setSetting('px_ws_url', $v); }
         $pushNodeCfg = false;
         if (array_key_exists('block_quic', $in)) { setSetting('px_block_quic', !empty($in['block_quic']) ? '1' : '0'); $pushNodeCfg = true; }
         if (array_key_exists('sniffing', $in)) { setSetting('px_sniffing', !empty($in['sniffing']) ? '1' : '0'); $pushNodeCfg = true; }
@@ -3220,11 +3322,11 @@ function proxyRoute(string $action): void {
         if (array_key_exists('ddns_secret', $in) && (string)$in['ddns_secret'] !== '••••••') { setSetting('px_ddns_secret', mb_substr(trim((string)$in['ddns_secret']), 0, 8000)); adminLog('ddns', 'đổi DNS Secret'); }
         if (array_key_exists('sub_path', $in)) {
             $p = strtolower(trim((string)$in['sub_path'], '/ '));
-            if ($p !== '' && (!preg_match('/^[a-z0-9][a-z0-9_-]{0,31}$/', $p) || in_array($p, ['api', 'assets', 'fonts', 'icons', 'clients', 'brand', 'up', 'robots.txt', 'sitemap.xml', adminPath(), ptPath()], true))) fail('Đường dẫn link đăng ký chỉ gồm chữ thường, số, - _ (tối đa 32 ký tự) và không trùng đường dẫn có sẵn.');
+            if ($p !== '' && (!preg_match('/^[a-z0-9][a-z0-9_-]{0,31}$/D', $p) || in_array($p, ['api', 'assets', 'fonts', 'icons', 'clients', 'brand', 'up', 'robots.txt', 'sitemap.xml', adminPath(), ptPath()], true))) fail('Đường dẫn link đăng ký chỉ gồm chữ thường, số, - _ (tối đa 32 ký tự) và không trùng đường dẫn có sẵn.');
             setSetting('px_sub_path', $p);
         }
         if (array_key_exists('sub_title', $in)) setSetting('px_sub_title', trim(lstr('sub_title', 40)));
-        if (array_key_exists('panel_url', $in)) { $v = rtrim(trim((string)$in['panel_url']), '/'); if ($v !== '' && !preg_match('#^https?://[^\s/]+$#', $v)) fail('Địa chỉ panel phải dạng https://ten-mien (không có đường dẫn phía sau).'); setSetting('px_panel_url', $v); }
+        if (array_key_exists('panel_url', $in)) { $v = rtrim(trim((string)$in['panel_url']), '/'); if ($v !== '' && !preg_match('#^https?://[^\s/]+$#D', $v)) fail('Địa chỉ panel phải dạng https://ten-mien (không có đường dẫn phía sau).'); setSetting('px_panel_url', $v); }
         if (array_key_exists('proto_prefix', $in)) setSetting('px_proto_prefix', !empty($in['proto_prefix']) ? '1' : '0');
         if (array_key_exists('off_alert', $in)) setSetting('px_off_alert', !empty($in['off_alert']) ? '1' : '0');
         if (array_key_exists('flag_name', $in)) setSetting('px_flag_name', !empty($in['flag_name']) ? '1' : '0');   // 11.32
@@ -3233,17 +3335,26 @@ function proxyRoute(string $action): void {
         if (array_key_exists('fraud_auto', $in)) setSetting('px_fraud_auto', !empty($in['fraud_auto']) ? '1' : '0');   // AntiFraud auto-action
         if (array_key_exists('fraud_auto_min', $in)) setSetting('px_fraud_auto_min', (string)max(40, min(100, (int)$in['fraud_auto_min'])));
         if (array_key_exists('sni_spread', $in)) setSetting('px_sni_spread', !empty($in['sni_spread']) ? '1' : '0');
+        if (array_key_exists('custom_sni', $in)) {   // 2.57: SNI / Host riêng của khách
+            $hs = [];
+            foreach (preg_split('/[\s,]+/', strtolower((string)($in['custom_sni_hosts'] ?? ''))) as $h) { if ($h === '') continue; if (!pxCustomSniValid($h)) fail("Tên miền gợi ý không hợp lệ: $h"); $hs[] = $h; }
+            if (!empty($in['custom_sni_only']) && !$hs) fail('Bật "chỉ cho chọn trong danh sách" thì cần ít nhất một tên miền gợi ý.');
+            setSetting('px_custom_sni', !empty($in['custom_sni']) ? '1' : '0');
+            setSetting('px_custom_sni_hosts', implode(',', array_slice(array_values(array_unique($hs)), 0, 30)));
+            if (is_array($in['custom_sni_tags'] ?? null) && function_exists('nxSniTagsSave')) nxSniTagsSave($in['custom_sni_tags']);   // 2.58: gắn nhà mạng cho từng tên miền
+            setSetting('px_custom_sni_only', !empty($in['custom_sni_only']) ? '1' : '0');
+        }
         if (array_key_exists('pulse_alert', $in)) setSetting('px_pulse_alert', !empty($in['pulse_alert']) ? '1' : '0');
         if (array_key_exists('threat_lists', $in)) {   // 2.50: ThreatShield — nguồn danh sách (https, mỗi dòng một link; trống = mặc định)
             $ls = array_values(array_unique(array_filter(array_map('trim', preg_split('/[\s,]+/', (string)$in['threat_lists'])), 'strlen')));
-            foreach ($ls as $u) if (!preg_match('#^https://[A-Za-z0-9.\-]+(:\d+)?/[^\s]{0,250}$#', $u)) fail('Nguồn danh sách chặn phải là link https:// (mỗi dòng một link).');
+            foreach ($ls as $u) if (!preg_match('#^https://[A-Za-z0-9.\-]+(:\d+)?/[^\s]{0,250}$#D', $u)) fail('Nguồn danh sách chặn phải là link https:// (mỗi dòng một link).');
             if (count($ls) > 6) fail('Tối đa 6 nguồn danh sách chặn.');
             setSetting('px_threat_lists', implode("\n", $ls));
             try { foreach ((array)\Illuminate\Support\Facades\Cache::get('vpn:ws:nodes', []) as $wn) \App\Services\NodeSyncService::notifyConfigUpdated((int)$wn); } catch (\Throwable $e) {}
         }
         if (array_key_exists('pulse_probe_min', $in)) setSetting('px_pulse_probe_min', (string)max(5, min(100000, (int)$in['pulse_probe_min'])));
         if (array_key_exists('pulse_fail_min', $in)) setSetting('px_pulse_fail_min', (string)max(2, min(1000, (int)$in['pulse_fail_min'])));
-        if (array_key_exists('node_latest', $in)) { $v = trim((string)$in['node_latest']); if ($v !== '' && !preg_match('/^[0-9][0-9A-Za-z.\-+]{0,30}$/', $v)) fail('Phiên bản node mới nhất không hợp lệ (vd 0.2.0).'); setSetting('px_node_latest', $v); }   // 2.9.7
+        if (array_key_exists('node_latest', $in)) { $v = trim((string)$in['node_latest']); if ($v !== '' && !preg_match('/^[0-9][0-9A-Za-z.\-+]{0,30}$/D', $v)) fail('Phiên bản node mới nhất không hợp lệ (vd 0.2.0).'); setSetting('px_node_latest', $v); }   // 2.9.7
         if (isset($in['tpl']) && is_array($in['tpl'])) foreach ($in['tpl'] as $n => $v) {
             if (!in_array($n, PX_TPL_NAMES, true)) continue;
             $v = str_replace("\r\n", "\n", (string)$v);

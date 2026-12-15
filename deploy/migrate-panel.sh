@@ -11,10 +11,13 @@
 #     --host=172.17.0.1 --port=3306 --database=xboard --username=xboard --password='YourOldDbPass' \
 #     --currency=VND --force
 
+# Mật khẩu CSDL nguồn: nên truyền qua biến môi trường để không lộ trong `ps` / lịch sử shell:
+#   read -rs SRC_DB_PASSWORD && export SRC_DB_PASSWORD && bash migrate-panel.sh --host=... --database=... --username=... --dry-run
+
 set -euo pipefail
 
 if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx 'levalsboard-app'; then
-  exec docker exec -i levalsboard-app frankenphp php-cli /app/server/artisan vpn:migrate-panel "$@"
+  exec docker exec -i ${SRC_DB_PASSWORD:+-e SRC_DB_PASSWORD} levalsboard-app frankenphp php-cli /app/server/artisan vpn:migrate-panel "$@"
 fi
 
 APP=${APP:-/www/wwwroot/levalsboard}

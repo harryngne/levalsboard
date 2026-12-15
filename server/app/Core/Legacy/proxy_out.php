@@ -54,7 +54,7 @@ function pxoUnsupported(array $o, string $kernel): ?string {
  *  nếu dán nguyên "Address = 10.0.0.2/24" từ file .conf → đổi về đúng địa chỉ máy */
 function pxoValidWgKey(string $k): bool {
     if (strlen($k) !== 44 || !str_ends_with($k, '=')) return false;
-    if (!preg_match('/^[A-Za-z0-9+\/]{43}=$/', $k)) return false;
+    if (!preg_match('/^[A-Za-z0-9+\/]{43}=$/D', $k)) return false;
     $raw = base64_decode($k, true);
     return is_string($raw) && strlen($raw) === 32;
 }
@@ -238,14 +238,14 @@ function pxoForNode(array $node, array &$r): void {
         foreach ((array)$x['match'] as $m) {
             $m = trim((string)$m);
             if ($m === '') continue;
-            if (preg_match('/^(source|src):(.+)$/i', $m, $mm)) {
+            if (preg_match('/^(source|src):(.+)$/iD', $m, $mm)) {
                 $v = trim($mm[2]);
                 if (filter_var($v, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) $v .= '/32';
                 elseif (filter_var($v, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) $v .= '/128';
                 if ($v === 'private' || (str_contains($v, '/') && filter_var(explode('/', $v, 2)[0], FILTER_VALIDATE_IP))) $srcs[] = $v;
                 continue;
             }
-            if (preg_match('/^(sport|source_port):(\d{1,5}(-\d{1,5})?)$/i', $m, $mm)) { $sports[] = $mm[2]; continue; }
+            if (preg_match('/^(sport|source_port):(\d{1,5}(-\d{1,5})?)$/iD', $m, $mm)) { $sports[] = $mm[2]; continue; }
             if (preg_match('/^(regexp|keyword|full|domain|geosite):/i', $m)) {
                 $doms[] = $m;
             } elseif (str_starts_with($m, 'geoip:') || (str_contains($m, '/') && filter_var(explode('/', $m, 2)[0], FILTER_VALIDATE_IP))) {
@@ -337,7 +337,7 @@ function pxoClean(array $in, string $p = ''): array {
         $interval = max(10, min(600, $ivRaw > 0 ? $ivRaw : 30));
         $tu = trim((string)($in['test_url'] ?? ''));
         if ($tu === '') $tu = 'http://www.gstatic.com/generate_204';
-        if (!preg_match('#^https?://[^\s"\'<>]{3,250}$#i', $tu)) fail('URL kiểm tra kết nối của Balancer không hợp lệ.');
+        if (!preg_match('#^https?://[^\s"\'<>]{3,250}$#iD', $tu)) fail('URL kiểm tra kết nối của Balancer không hợp lệ.');
         $bal = ['strategy' => $strategy, 'members' => $members, 'interval' => $interval, 'test_url' => $tu];
         if (isset($in['fallback_hold']) && is_numeric($in['fallback_hold'])) $bal['fallback_hold'] = max(0, min(3600, (int)$in['fallback_hold']));   // 2.43: thời gian giữ trước khi quay về thành viên gốc
         return $bal;
@@ -393,7 +393,7 @@ function proxyOutRoute(string $action): void {
         requireAdmin(); requirePost();
         $in = input(); $id = (int)($in['id'] ?? 0);
         $tag = trim(lstr('tag', 40));
-        if (!preg_match('/^[A-Za-z0-9_.-]{1,40}$/', $tag)) fail('Tag chỉ gồm chữ, số, dấu chấm, gạch ngang, gạch dưới (tối đa 40).');
+        if (!preg_match('/^[A-Za-z0-9_.-]{1,40}$/D', $tag)) fail('Tag chỉ gồm chữ, số, dấu chấm, gạch ngang, gạch dưới (tối đa 40).');
         if (in_array(strtolower($tag), PXO_RESERVED, true)) fail('Tag này là tên có sẵn của nhân (direct, block…) — chọn tên khác.');
         $p = (string)($in['protocol'] ?? ''); if (!in_array($p, PXO_PROTOCOLS, true)) fail('Giao thức không hỗ trợ.');
         $s = pxoClean(is_array($in['settings'] ?? null) ? $in['settings'] : [], $p);
@@ -412,7 +412,7 @@ function proxyOutRoute(string $action): void {
             $chain = '';
         } else {
             if (($s['address'] ?? '') === '' || ($s['port'] ?? 0) < 1 || $s['port'] > 65535) fail('Nhập địa chỉ và cổng máy chủ đích.');
-            if (in_array($p, ['vless', 'vmess', 'tuic'], true) && !preg_match('/^[0-9a-f-]{36}$/i', (string)($s['uuid'] ?? ''))) fail('UUID không hợp lệ.');
+            if (in_array($p, ['vless', 'vmess', 'tuic'], true) && !preg_match('/^[0-9a-f-]{36}$/iD', (string)($s['uuid'] ?? ''))) fail('UUID không hợp lệ.');
             if (in_array($p, ['trojan', 'shadowsocks', 'hysteria2', 'anytls'], true) && ($s['password'] ?? '') === '') fail('Nhập mật khẩu.');
             if (($fb = strtolower((string)($s['fallback'] ?? ''))) !== '') {   // 2.42: đường dự phòng phải là direct hoặc outbound có sẵn, không phải chính nó
                 if ($fb === strtolower($tag)) fail('Đường dự phòng không thể là chính outbound này.');

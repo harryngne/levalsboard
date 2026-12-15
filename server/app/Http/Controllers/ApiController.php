@@ -163,7 +163,7 @@ class ApiController extends Controller
         $res->headers->set('Vary', trim(($res->headers->get('Vary') ? $res->headers->get('Vary') . ', ' : '') . 'Accept-Language, X-Lang', ', '));
         if ($request->isSecure()) $res->headers->set('Strict-Transport-Security', 'max-age=63072000; includeSubDomains; preload');
         $rid = (string)$request->headers->get('X-Request-Id', '');
-        $res->headers->set('X-Request-Id', preg_match('/^[A-Za-z0-9._-]{8,64}$/', $rid) ? $rid : bin2hex(random_bytes(8)));
+        $res->headers->set('X-Request-Id', preg_match('/^[A-Za-z0-9._-]{8,64}$/D', $rid) ? $rid : bin2hex(random_bytes(8)));
         return $res;
     }
 }

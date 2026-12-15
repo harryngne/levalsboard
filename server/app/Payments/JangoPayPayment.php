@@ -96,7 +96,7 @@ class JangoPayPayment extends AbstractGateway
         }
 
         $invoiceId = (string) ($event['invoice_id'] ?? '');
-        if (preg_match('/^[A-Za-z0-9_-]{4,100}$/', $invoiceId) !== 1) {
+        if (preg_match('/^[A-Za-z0-9_-]{4,100}$/D', $invoiceId) !== 1) {
             return false;
         }
 

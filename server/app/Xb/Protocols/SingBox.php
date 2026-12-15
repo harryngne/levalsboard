@@ -288,7 +288,7 @@ class SingBox extends AbstractProtocol
             $trimmed = trim($pattern);
             $first = $trimmed !== '' ? $trimmed[0] : '';
             $looksDelimited = in_array($first, ['/', '#', '~', '@', '%'], true)
-                && preg_match('/^(.)(.*)\1[a-zA-Z]*$/us', $trimmed) === 1;
+                && preg_match('/^(.)(.*)\1[a-zA-Z]*$/usD', $trimmed) === 1;
 
             $cache[$pattern] = $looksDelimited
                 ? $trimmed

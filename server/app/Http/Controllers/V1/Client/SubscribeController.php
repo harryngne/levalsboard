@@ -22,7 +22,7 @@ class SubscribeController extends Controller
     public function subscribe(Request $request, ?string $token = null): Response
     {
         $resolvedToken = strtolower(trim((string)($token ?: $request->query('token', ''))));
-        if (!preg_match('/^[a-f0-9]{32}$/', $resolvedToken)) {
+        if (!preg_match('/^[a-f0-9]{32}$/D', $resolvedToken)) {
             return new Response('Not found', 404, ['Content-Type' => 'text/plain; charset=utf-8']);
         }
 

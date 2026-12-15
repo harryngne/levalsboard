@@ -1237,11 +1237,11 @@ class LandingService
         if ($s === '') {
             return '';
         }
-        if (preg_match('/^#([0-9a-f]{3})$/', $s, $m)) {
+        if (preg_match('/^#([0-9a-f]{3})$/D', $s, $m)) {
             $c = $m[1];
             return '#' . $c[0] . $c[0] . $c[1] . $c[1] . $c[2] . $c[2];
         }
-        if (preg_match('/^#[0-9a-f]{6}$/', $s)) {
+        if (preg_match('/^#[0-9a-f]{6}$/D', $s)) {
             return $s;
         }
         return '';

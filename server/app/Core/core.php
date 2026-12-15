@@ -168,14 +168,14 @@ function adminLog(string $action, string $detail = ''): void {
 }
 function adminPathDefault(): string {
     $d = strtolower(trim((string)env('VPN_ADMIN_PATH', 'admin'), '/ '));
-    return preg_match('/^[a-z0-9][a-z0-9-]{2,39}$/', $d) ? $d : 'admin';
+    return preg_match('/^[a-z0-9][a-z0-9-]{2,39}$/D', $d) ? $d : 'admin';
 }
 function adminPath(): string {
     static $memo = null; static $at = 0;
     if ($memo !== null && time() - $at < 5) return $memo;   // Octane: đọc lại sau vài giây để đổi đường dẫn có hiệu lực ngay ở mọi worker
     $p = '';
     try { $p = (string)setting('admin_path', ''); } catch (Throwable $e) {}
-    $memo = preg_match('/^[a-z0-9][a-z0-9-]{2,39}$/', $p) ? $p : adminPathDefault(); $at = time();
+    $memo = preg_match('/^[a-z0-9][a-z0-9-]{2,39}$/D', $p) ? $p : adminPathDefault(); $at = time();
     return $memo;
 }
 
@@ -221,7 +221,7 @@ function clientPlace(): array {
     if (!viaCloudflare()) return ['city' => null, 'region' => null, 'country' => null];
     $h = fn($k) => ($v = trim(mb_scrub(rawurldecode((string)($_SERVER[$k] ?? '')), 'UTF-8'))) !== '' ? mb_substr($v, 0, 60) : null;
     $c = strtoupper((string)$h('HTTP_CF_IPCOUNTRY'));
-    return ['city' => $h('HTTP_CF_IPCITY'), 'region' => $h('HTTP_CF_REGION'), 'country' => preg_match('/^[A-Z]{2}$/', $c) && !in_array($c, ['XX', 'T1'], true) ? $c : null];
+    return ['city' => $h('HTTP_CF_IPCITY'), 'region' => $h('HTTP_CF_REGION'), 'country' => preg_match('/^[A-Z]{2}$/D', $c) && !in_array($c, ['XX', 'T1'], true) ? $c : null];
 }
 function placeText(?string $city, ?string $region, ?string $country): string {
     $cn = $country ? (['VN' => 'Việt Nam', 'US' => 'Hoa Kỳ'][$country] ?? $country) : '';
@@ -366,7 +366,7 @@ function vpnAssertSafeSmtpHost(string $host): void {
 /** Lấy origin/host an toàn chống Host Header Injection (chỉ chấp nhận host đã cấu hình hoặc APP_URL) */
 function vpnSafeOrigin(string $configuredHost = ''): string {
     $cfg = strtolower(preg_replace('#^https?://|/.*$#', '', trim($configuredHost)));
-    if ($cfg !== '' && preg_match('/^[a-z0-9.-]+(:\d+)?$/', $cfg)) {
+    if ($cfg !== '' && preg_match('/^[a-z0-9.-]+(:\d+)?$/D', $cfg)) {
         return 'https://' . $cfg;
     }
     $appUrl = rtrim(trim((string)env('APP_URL', '')), '/');
@@ -380,17 +380,17 @@ function vpnSafeOrigin(string $configuredHost = ''): string {
     try {
         foreach (['pt_host', 'px_panel_url'] as $sk) {
             $sh = strtolower(preg_replace('#^https?://|/.*$#', '', trim((string)setting($sk, ''))));
-            if ($sh !== '' && preg_match('/^[a-z0-9.-]+(:\d+)?$/', $sh)) $allowed[] = $sh;
+            if ($sh !== '' && preg_match('/^[a-z0-9.-]+(:\d+)?$/D', $sh)) $allowed[] = $sh;
         }
         foreach (preg_split('/[\s,]+/', strtolower((string)setting('px_sub_url', '') . ',' . (string)setting('pt_landing_hosts', ''))) as $lh) {
             $lh = trim(preg_replace('#^https?://|/.*$#', '', $lh));
-            if ($lh !== '' && !str_contains($lh, '[') && preg_match('/^[a-z0-9.-]+(:\d+)?$/', $lh)) $allowed[] = $lh;
+            if ($lh !== '' && !str_contains($lh, '[') && preg_match('/^[a-z0-9.-]+(:\d+)?$/D', $lh)) $allowed[] = $lh;
         }
     } catch (\Throwable $e) {}
     $allowed = array_values(array_unique($allowed));
 
     $reqHost = strtolower(trim((string)($_SERVER['HTTP_HOST'] ?? '')));
-    if ($reqHost !== '' && preg_match('/^[a-z0-9.-]+(:\d+)?$/', $reqHost)) {
+    if ($reqHost !== '' && preg_match('/^[a-z0-9.-]+(:\d+)?$/D', $reqHost)) {
         if (in_array($reqHost, $allowed, true)) {
             $scheme = (($_SERVER['HTTPS'] ?? '') === 'on' || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https') ? 'https' : 'http';
             return $scheme . '://' . $reqHost;

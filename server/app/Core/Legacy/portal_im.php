@@ -7,8 +7,8 @@
  *  Bí mật: pt_discord_webhook, pt_slack_webhook, pt_discord_bot, pt_slack_bot (chỉ trả về dạng che).
  */
 
-function ptImDiscordHookOk(string $u): bool { return (bool)preg_match('#^https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/webhooks/\d{5,25}/[\w-]{20,120}$#', $u); }
-function ptImSlackHookOk(string $u): bool { return (bool)preg_match('#^https://hooks\.slack\.com/(?:services|workflows|triggers)/[\w/-]{10,200}$#', $u); }
+function ptImDiscordHookOk(string $u): bool { return (bool)preg_match('#^https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/webhooks/\d{5,25}/[\w-]{20,120}$#D', $u); }
+function ptImSlackHookOk(string $u): bool { return (bool)preg_match('#^https://hooks\.slack\.com/(?:services|workflows|triggers)/[\w/-]{10,200}$#D', $u); }
 
 /** Tin HTML kiểu Telegram (<b>, <code>, <i>) → markdown Discord / mrkdwn Slack */
 function ptImFormat(string $text, bool $html, string $to): string {
@@ -39,7 +39,7 @@ function ptImSlackHook(string $url, string $msg): array {
 
 /** Tin nhắn riêng qua bot Discord (mở kênh DM rồi gửi) */
 function ptImDiscordDm(string $userId, string $msg): bool {
-    $tok = ptCfg('pt_discord_bot'); if ($tok === '' || !preg_match('/^\d{5,25}$/', $userId)) return false;
+    $tok = ptCfg('pt_discord_bot'); if ($tok === '' || !preg_match('/^\d{5,25}$/D', $userId)) return false;
     $h = ['Content-Type: application/json', 'Authorization: Bot ' . $tok, 'User-Agent: DiscordBot (' . ptBase() . ', 2.6)'];
     $ch = \Illuminate\Support\Facades\Cache::get('pt:dcdm:' . $userId);
     if (!$ch) {
@@ -56,7 +56,7 @@ function ptImDiscordDm(string $userId, string $msg): bool {
 function ptImSlackDm(string $uid, string $msg): bool {
     $tok = ptCfg('pt_slack_bot'); if ($tok === '') return false;
     $user = str_contains($uid, ':') ? substr($uid, strpos($uid, ':') + 1) : $uid;   // pt_oauth lưu "team:user"
-    if (!preg_match('/^[UW][A-Z0-9]{5,20}$/', $user)) return false;
+    if (!preg_match('/^[UW][A-Z0-9]{5,20}$/D', $user)) return false;
     [$st, , $j] = ptHttp('https://slack.com/api/chat.postMessage', 'POST', json_encode(['channel' => $user, 'text' => mb_substr($msg, 0, 3900)], JSON_UNESCAPED_UNICODE),
         ['Content-Type: application/json; charset=utf-8', 'Authorization: Bearer ' . $tok], 10);
     if ($st !== 200 || empty($j['ok'])) { error_log('[im] slack ' . $st . ' ' . json_encode($j)); return false; }

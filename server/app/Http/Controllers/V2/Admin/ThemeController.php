@@ -62,7 +62,7 @@ class ThemeController extends Controller
 
             if (isset($payload['portal_ui']) && is_array($payload['portal_ui'])) {
                 $savedUi = $this->themeService->save($payload['portal_ui']);
-                if (!empty($savedUi['accent']) && preg_match('/^#[0-9a-fA-F]{6}$/', (string)$savedUi['accent'])) {
+                if (!empty($savedUi['accent']) && preg_match('/^#[0-9a-fA-F]{6}$/D', (string)$savedUi['accent'])) {
                     $this->saveSingleSetting('pt_accent', (string)$savedUi['accent']);
                 }
             }
@@ -475,7 +475,7 @@ class ThemeController extends Controller
             $cleanHosts = [];
             foreach (explode(',', $rawHosts) as $h) {
                 $h = strtolower(trim(preg_replace('#^https?://|/.*$#', '', trim($h)) ?? ''));
-                if ($h !== '' && preg_match('/^[a-z0-9.-]{3,190}$/', $h)) {
+                if ($h !== '' && preg_match('/^[a-z0-9.-]{3,190}$/D', $h)) {
                     $cleanHosts[] = $h;
                 }
             }
@@ -505,7 +505,7 @@ class ThemeController extends Controller
 
         if (array_key_exists('pt_accent', $meta) || array_key_exists('accent', $meta)) {
             $acc = trim((string)($meta['pt_accent'] ?? $meta['accent'] ?? ''));
-            if ($acc !== '' && !preg_match('/^#[0-9a-fA-F]{6}$/', $acc)) {
+            if ($acc !== '' && !preg_match('/^#[0-9a-fA-F]{6}$/D', $acc)) {
                 throw new InvalidArgumentException('Mã màu nhấn phải đúng định dạng #RRGGBB.');
             }
             $this->saveSingleSetting('pt_accent', $acc);

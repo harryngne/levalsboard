@@ -38,7 +38,7 @@ function ptTiers(): array {
             'discount' => max(0, min(50, (int)($t['discount'] ?? 0))),
             'rate' => max(10, min(100, (int)($t['rate'] ?? 100))),
             'ck' => max(0, min(10, (float)($t['ck'] ?? 1))),
-            'color' => preg_match('/^#[0-9a-f]{6}$/i', (string)($t['color'] ?? '')) ? strtolower($t['color']) : '#64748b'];
+            'color' => preg_match('/^#[0-9a-f]{6}$/iD', (string)($t['color'] ?? '')) ? strtolower($t['color']) : '#64748b'];
     }
     usort($out, fn($a, $b) => $a['min'] <=> $b['min']);
     if (!$out || $out[0]['min'] > 0) array_unshift($out, PT_TIERS_DEF[0]);   // luôn có cấp khởi điểm
@@ -174,8 +174,44 @@ function ptCheckin(array $a): array {
 }
 
 /** Dữ liệu cho thẻ "Cấp độ & điểm danh" ở trang chủ */
+/* ---------- 2.60: tích xu khi thanh toán, đổi xu lấy GB / thêm ngày ---------- */
+/** Số xu nhận được khi thanh toán $paid (pt_coin_earn % giá trị đơn, quy ra xu theo giá trị 1 xu) */
+function ptCoinEarnFor(int $paid): int {
+    $pct = min(90, max(0, (int)ptCfg('pt_coin_earn')));
+    return ($pct && $paid > 0 && ptCheckinOn()) ? (int)floor($paid * $pct / 100 / ptCoinValue()) : 0;
+}
+function ptCoinEarn(int $acc, int $orderId, int $paid): int {
+    $n = ptCoinEarnFor($paid); if ($n <= 0) return 0;
+    try { ptCoinAdd($acc, $n, "Thanh toán đơn #$orderId"); } catch (\Throwable $e) { error_log('[vpn] coin earn: ' . $e->getMessage()); return 0; }
+    return $n;
+}
+/** Bảng đổi xu: xu / 1 GB và xu / 1 ngày (0 = tắt) */
+function ptCoinRates(): array { return ['gb' => max(0, (int)ptCfg('pt_coin_gb')), 'day' => max(0, (int)ptCfg('pt_coin_day')), 'earn' => min(90, max(0, (int)ptCfg('pt_coin_earn')))]; }
+/** Đổi xu lấy $n GB (cộng như dung lượng mua thêm — hết khi đặt lại lưu lượng / đổi gói) hoặc $n ngày (cộng vào ngày hết hạn) */
+function ptCoinRedeem(array $a, string $kind, int $n): array {
+    if (!ptCheckinOn()) fail('Xu đang tắt.', 403);
+    $rates = ptCoinRates(); if (!in_array($kind, ['gb', 'day'], true) || $rates[$kind] <= 0) fail($kind === 'day' ? 'Chưa cho đổi xu lấy ngày.' : 'Chưa cho đổi xu lấy GB.', 403);
+    if ($n < 1 || $n > ($kind === 'gb' ? 1000 : 365)) fail('Số lượng không hợp lệ.');
+    $u = ptPx($a); if (!$u || !ptActive($u) || !$a['plan_id']) fail('Cần có gói đang dùng.', 409);
+    if ($kind === 'gb' && (int)$u['transfer_enable'] <= 0) fail('Gói của bạn không giới hạn lưu lượng.');
+    if ($kind === 'day' && !$u['expired_at']) fail('Gói của bạn không có ngày hết hạn.');
+    $cost = $rates[$kind] * $n;
+    $pdo = db(); $pdo->beginTransaction();
+    try {
+        $d = $pdo->prepare('UPDATE pt_accounts SET coins = coins - ? WHERE id = ? AND coins >= ?'); $d->execute([$cost, $a['id'], $cost]);
+        if ($d->rowCount() !== 1) fail('Chưa đủ xu — cần ' . $cost . ' xu.', 402);
+        if ($kind === 'gb') { $add = $n * 1073741824; $pdo->prepare('UPDATE px_users SET transfer_enable = transfer_enable + ?, addon = addon + ?, updated_at = ? WHERE id = ?')->execute([$add, $add, lnow(), $u['id']]); }
+        else $pdo->prepare('UPDATE px_users SET expired_at = ?, updated_at = ? WHERE id = ?')->execute([gmdate('Y-m-d H:i:s', strtotime($u['expired_at'] . ' UTC') + $n * 86400), lnow(), $u['id']]);
+        $b = (int)$pdo->query('SELECT coins FROM pt_accounts WHERE id = ' . (int)$a['id'])->fetchColumn();
+        $pdo->prepare('INSERT INTO pt_coin_log (account_id, delta, balance, reason, created_at) VALUES (?,?,?,?,?)')->execute([$a['id'], -$cost, $b, $kind === 'gb' ? "Đổi $n GB" : "Đổi $n ngày", lnow()]);
+        $pdo->commit();
+    } catch (\Throwable $e) { if ($pdo->inTransaction()) $pdo->rollBack(); throw $e; }
+    if (function_exists('pxUsersBump')) pxUsersBump();
+    return ['kind' => $kind, 'n' => $n, 'cost' => $cost, 'coins' => $b];
+}
+
 function ptRewardsOut(array $a): array {
-    $out = ['levels' => null, 'checkin' => ptCheckinOn() ? ptCheckinState($a) : null, 'cur' => ptCur(), 'dec' => PT_DEC[ptCur()]];
+    $out = ['levels' => null, 'checkin' => ptCheckinOn() ? ptCheckinState($a) : null, 'cur' => ptCur(), 'dec' => PT_DEC[ptCur()], 'coin_rates' => ptCheckinOn() ? ptCoinRates() : null, 'coin_value' => ptCheckinOn() ? ptCoinValue() : null];
     if (ptLevelsOn()) {
         $spend = ptSpend((int)$a['id']); [$i, $t, $next] = ptTierFor($spend);
         $out['levels'] = ['spend' => $spend, 'index' => $i, 'tier' => $t, 'next' => $next, 'need' => $next ? max(0, $next['min'] - $spend) : 0, 'tiers' => ptTiers()];

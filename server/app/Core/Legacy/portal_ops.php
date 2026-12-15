@@ -159,6 +159,9 @@ function opsTick(): array {
         if (function_exists('insMaintTick')) $done = array_merge($done, insMaintTick());   // 2.49: lịch bảo trì
         if (function_exists('insFamilyTick')) $done = array_merge($done, insFamilyTick());   // 2.52: gói gia đình
         if (function_exists('auTick')) $done = array_merge($done, auTick());   // 2.54: Autopilot, tự thuê VPS, giữ chân khách
+        if (function_exists('nxTick')) $done = array_merge($done, nxTick());   // 2.58: nhà mạng
+        if (function_exists('flTick')) $done = array_merge($done, flTick());   // 2.59: tự động cho node
+        if (function_exists('geoTick')) { try { $done = array_merge($done, geoTick()); } catch (\Throwable $e) { error_log('[vpn] geo tick: ' . $e->getMessage()); } }   // 2.60
         if ((int)gmdate('i') === 7) {   // dọn mỗi giờ
             $pdo->prepare('DELETE FROM px_node_metrics WHERE at < ?')->execute([gmdate('Y-m-d H:i', time() - 3 * 86400)]);
             $pdo->prepare('DELETE FROM px_node_events WHERE created_at < ?')->execute([gmdate('Y-m-d H:i:s', time() - 90 * 86400)]);
@@ -568,6 +571,9 @@ function opsRuleOut(array $r): array {
 function opsAdminRoute(string $action): never {
     requireAdmin(); $me = ptMe(); $pdo = db();
     if (function_exists('auOpsRoute')) auOpsRoute($action, $me);   // 2.54
+    if (function_exists('nxOpsRoute')) nxOpsRoute($action, $me);   // 2.58
+    if (function_exists('flOpsRoute')) flOpsRoute($action, $me);   // 2.59
+    if (function_exists('geoOpsRoute')) geoOpsRoute($action, $me);   // 2.60
     switch ($action) {
     case 'admin_ops_overview':
         session_write_close_compat();
@@ -584,7 +590,7 @@ function opsAdminRoute(string $action): never {
             'cert' => $mm['cert'] ?? null, 'watchdog' => $mm['watchdog'] ?? null, 'device_swaps' => $mm['device_swaps'] ?? null,   // 2.52
             'abuse_guard' => $mm['abuse_guard'] ?? null, 'nettune' => $mm['nettune'] ?? null, 'evade' => $mm['evade'] ?? null,   // 2.54
             'smart_route' => $mm['smart_route'] ?? null, 'qos' => $mm['qos'] ?? null, 'reality_sni' => $mm['reality_sni'] ?? null, 'sni_cur' => isset($mm['reality_sni']) && function_exists('auNodeRow') && ($nr = auNodeRow($nid)) ? strtolower((string)((json_decode((string)($nr['protocol_settings'] ?? ''), true) ?: [])['reality_settings']['server_name'] ?? '')) : null,   // 2.56
-            'unlock_failover' => $mm['unlock_failover'] ?? null, 'peak' => $mm['peak'] ?? null, 'config_guard' => $mm['config_guard'] ?? null, 'ip_rep' => $mm['ip_rep'] ?? null,   // 2.51
+            'unlock_failover' => $mm['unlock_failover'] ?? null, 'peak' => $mm['peak'] ?? null, 'config_guard' => $mm['config_guard'] ?? null, 'ip_rep' => $mm['ip_rep'] ?? null, 'geo_block' => $mm['geo_block'] ?? null,   // 2.51 · 2.60 GeoGate
             'fair_share_mbps' => (int)($r['fair_share_mbps'] ?? 0), 'access_trail' => !empty($r['access_trail']), 'diag_kinds' => INS_DIAG_KINDS]);
     case 'admin_ops_node_revs':   // 2.50: lịch sử cấu hình node
         session_write_close_compat(); out(insNodeRevs((int)($_GET['id'] ?? 0)));

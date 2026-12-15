@@ -69,7 +69,7 @@ function auCfgSave(string $sec, array $in): array {
     $clamp = function ($k, $lo, $hi) use (&$new) { $new[$k] = max($lo, min($hi, (int)$new[$k])); };
     switch ($sec) {
         case 'autopilot': if (!in_array($new['level'], ['safe', 'full'], true)) $new['level'] = 'safe'; $clamp('max_hour', 1, 30); $clamp('sweep_min', 10, 720);
-            if ($new['quiet'] !== '' && !preg_match('/^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/', $new['quiet'])) fail('Giờ yên lặng dạng HH:MM-HH:MM (UTC).');
+            if ($new['quiet'] !== '' && !preg_match('/^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/D', $new['quiet'])) fail('Giờ yên lặng dạng HH:MM-HH:MM (UTC).');
             if ($new['on'] && (!function_exists('ptAiOn') || !ptAiOn())) fail('Cấu hình Trợ lý AI (nhà cung cấp + API key) trước khi bật Autopilot.'); break;
         case 'tickets': $clamp('min_conf', 50, 100); $clamp('max_per_ticket', 1, 5);
             if ($new['autosend'] && (!function_exists('ptAiOn') || !ptAiOn())) fail('Cấu hình Trợ lý AI trước.'); break;
@@ -78,7 +78,7 @@ function auCfgSave(string $sec, array $in): array {
         case 'sub': case 'weekly': break;
         case 'cloud':
             if (!isset(AU_CLOUD[$new['provider']])) fail('Nhà cung cấp VPS không hỗ trợ.');
-            foreach (['region', 'plan', 'image'] as $k) if ($new[$k] !== '' && !preg_match('/^[A-Za-z0-9._:-]{1,64}$/', $new[$k])) fail('Vùng / gói / hệ điều hành chỉ gồm chữ, số, . _ : -');
+            foreach (['region', 'plan', 'image'] as $k) if ($new[$k] !== '' && !preg_match('/^[A-Za-z0-9._:-]{1,64}$/D', $new[$k])) fail('Vùng / gói / hệ điều hành chỉ gồm chữ, số, . _ : -');
             $new['name'] = preg_replace('/[^a-z0-9-]/', '', strtolower($new['name'])) ?: 'auto';
             $clamp('template_id', 0, PHP_INT_MAX); $clamp('max_servers', 0, 20); $clamp('up_pct', 30, 100); $clamp('idle_hours', 1, 720);
             if ($new['provider'] !== $cur['provider'] && ($in['token'] ?? '') === '••••••') $new['token'] = '';
@@ -104,7 +104,7 @@ function auTg(string $key, string $msg, int $ttl = 3600): void { if (function_ex
 
 /* ======================= 1. AI Autopilot ======================= */
 function auQuietNow(string $q): bool {
-    if (!preg_match('/^(\d\d):(\d\d)-(\d\d):(\d\d)$/', $q, $m)) return false;
+    if (!preg_match('/^(\d\d):(\d\d)-(\d\d):(\d\d)$/D', $q, $m)) return false;
     $now = (int)gmdate('G', auNow()) * 60 + (int)gmdate('i', auNow()); $a = $m[1] * 60 + $m[2]; $b = $m[3] * 60 + $m[4];
     return $a <= $b ? ($now >= $a && $now < $b) : ($now >= $a || $now < $b);
 }
@@ -212,6 +212,20 @@ function auPilotUndo(array $me, int $id, int $i): array {
 
 /* ======================= 5. levals-node 0.63: né chặn / AutoTune / AbuseGuard ======================= */
 /** Đổi cổng node (cổng công khai = cổng lắng nghe) và đẩy cấu hình. Trả về cổng cũ */
+/** Cổng dự phòng hợp lệ theo cấu hình node: danh sách tự nhập, cổng phổ biến, hoặc "auto" (thêm 20000–59999).
+ *  Không tin số cổng node gửi lên ngoài danh sách này (node bị chiếm quyền không thể đẩy panel sang cổng 22, 25…) */
+const AU_EVADE_COMMON = [443, 8443, 2053, 2083, 2087, 2096, 8880, 2052, 2082, 2086, 2095, 10443];
+function auEvadePortOk(array $n, int $p): bool {
+    if ($p < 1 || $p > 65535) return false;
+    $spec = strtolower(trim((string)($n['evade_ports'] ?? '')));
+    if ($spec === '') return in_array($p, AU_EVADE_COMMON, true);
+    if ($spec === 'auto') return in_array($p, AU_EVADE_COMMON, true) || ($p >= 20000 && $p < 60000);
+    foreach (preg_split('/[\s,]+/', $spec) as $x) {
+        if (preg_match('/^(\d{1,5})-(\d{1,5})$/D', $x, $m) && $p >= min((int)$m[1], (int)$m[2]) && $p <= max((int)$m[1], (int)$m[2])) return true;
+        if (ctype_digit($x) && (int)$x === $p) return true;
+    }
+    return false;
+}
 function auEvadeApply(int $nodeId, int $port, string $by, bool $undo = false): int {
     $n = auNodeRow($nodeId); if (!$n) fail('Không có node này.', 404);
     if ($port < 1 || $port > 65535) fail('Cổng không hợp lệ.');
@@ -252,8 +266,8 @@ function auNodeV063(array $n, array $metrics, array &$m): void {
     }
     // AutoEvade
     if (is_array($e = $metrics['evade'] ?? null)) {
-        $cands = array_values(array_filter(array_map('intval', (array)($e['candidates'] ?? [])), fn($p) => $p > 0 && $p < 65536));
-        $free = array_values(array_filter(array_map('intval', (array)($e['free'] ?? [])), fn($p) => $p > 0 && $p < 65536));   // 2.56: node 0.64 luôn báo cổng trống
+        $cands = array_values(array_filter(array_map('intval', (array)($e['candidates'] ?? [])), fn($p) => auEvadePortOk($n, $p)));   // 2.56.2: chỉ nhận cổng nằm trong danh sách dự phòng đã cấu hình
+        $free = array_values(array_filter(array_map('intval', (array)($e['free'] ?? [])), fn($p) => auEvadePortOk($n, $p)));   // 2.56: node 0.64 luôn báo cổng trống
         $m['evade'] = ['blocked' => !empty($e['blocked']), 'since' => (int)($e['since'] ?? 0), 'port' => (int)($e['port'] ?? 0), 'reason' => mb_substr((string)($e['reason'] ?? ''), 0, 200), 'candidates' => array_slice($cands, 0, 3), 'free' => array_slice($free, 0, 3)];
         // 2.56: chế độ tự nhảy cổng — đổi sang cổng trống định kỳ dù chưa bị chặn
         if (!empty($n['auto_evade']) && ($n['evade_mode'] ?? '') === 'hop' && $free && !$m['evade']['blocked'] && empty($n['disabled'])
@@ -285,9 +299,9 @@ function auNodeV064(array $n, array $metrics, array &$m, array $prev): void {
     $nid = (int)$n['id']; $name = (string)$n['name'];
     if (is_array($s = $metrics['smart_route'] ?? null)) {
         $cats = [];
-        foreach (array_slice((array)($s['cats'] ?? []), 0, 12, true) as $cat => $v) if (is_array($v) && preg_match('/^[a-z]{2,12}$/', (string)$cat)) {
+        foreach (array_slice((array)($s['cats'] ?? []), 0, 12, true) as $cat => $v) if (is_array($v) && preg_match('/^[a-z]{2,12}$/D', (string)$cat)) {
             $outs = [];
-            foreach (array_slice((array)($v['outs'] ?? []), 0, 8, true) as $t => $o) if (is_array($o) && preg_match('/^[A-Za-z0-9_.\-]{1,64}$/', (string)$t)) $outs[$t] = ['ms' => (int)($o['ms'] ?? 0), 'fail_pct' => (float)($o['fail_pct'] ?? 0), 'n' => (int)($o['n'] ?? 0)];
+            foreach (array_slice((array)($v['outs'] ?? []), 0, 8, true) as $t => $o) if (is_array($o) && preg_match('/^[A-Za-z0-9_.\-]{1,64}$/D', (string)$t)) $outs[$t] = ['ms' => (int)($o['ms'] ?? 0), 'fail_pct' => (float)($o['fail_pct'] ?? 0), 'n' => (int)($o['n'] ?? 0)];
             $cats[$cat] = ['best' => is_string($v['best'] ?? null) ? mb_substr($v['best'], 0, 64) : null, 'outs' => $outs];
         }
         $m['smart_route'] = ['cats' => $cats];
@@ -300,7 +314,7 @@ function auNodeV064(array $n, array $metrics, array &$m, array $prev): void {
     }
     if (is_array($r = $metrics['reality_sni'] ?? null)) {
         $res = [];
-        foreach (array_slice((array)($r['results'] ?? []), 0, 12) as $x) if (is_array($x) && preg_match('/^[a-z0-9.-]{3,253}$/', (string)($x['host'] ?? '')))
+        foreach (array_slice((array)($r['results'] ?? []), 0, 12) as $x) if (is_array($x) && preg_match('/^[a-z0-9.-]{3,253}$/D', (string)($x['host'] ?? '')))
             $res[] = ['host' => $x['host'], 'ok' => !empty($x['ok']), 'ms' => (int)($x['ms'] ?? 0), 'h2' => !empty($x['h2']), 'err' => mb_substr((string)($x['err'] ?? ''), 0, 160)];
         $m['reality_sni'] = ['at' => (int)($r['at'] ?? 0), 'results' => $res];
         $at = $m['reality_sni']['at'];
@@ -308,7 +322,8 @@ function auNodeV064(array $n, array $metrics, array &$m, array $prev): void {
             $ps = is_array($n['protocol_settings'] ?? null) ? $n['protocol_settings'] : (json_decode((string)($n['protocol_settings'] ?? ''), true) ?: []);
             $cur = strtolower((string)($ps['reality_settings']['server_name'] ?? ''));
             $c = null; foreach ($res as $x) if ($x['host'] === $cur) $c = $x;
-            $good = array_values(array_filter($res, fn($x) => $x['ok'] && $x['host'] !== $cur));
+            $sent = auSniCandidates($n);   // 2.56.2: chỉ đổi sang SNI panel đã gửi node kiểm tra
+            $good = array_values(array_filter($res, fn($x) => $x['ok'] && $x['host'] !== $cur && in_array($x['host'], $sent, true)));
             usort($good, fn($a, $b) => [$b['h2'], $a['ms']] <=> [$a['h2'], $b['ms']]);
             $best = $good[0] ?? null;
             $bad = $c && (!$c['ok'] || ($best && $c['ms'] > 3 * $best['ms'] && $c['ms'] > 400));
@@ -331,12 +346,12 @@ function auNodeV064(array $n, array $metrics, array &$m, array $prev): void {
 /** Cấu hình gửi node (pxNodeConfig) */
 function auNodeConfig(array $node, array &$r): void {
     if (!empty($node['abuse_guard'])) { $r['abuse_guard'] = true; $r['abuse_minutes'] = max(5, min(1440, (int)($node['abuse_minutes'] ?? 30) ?: 30)); }
-    $cl = array_values(array_filter(array_map('strval', (array)json_decode((string)($node['abuse_clear'] ?? ''), true)), fn($x) => preg_match('/^\d+:\d+$/', $x)));
+    $cl = array_values(array_filter(array_map('strval', (array)json_decode((string)($node['abuse_clear'] ?? ''), true)), fn($x) => preg_match('/^\d+:\d+$/D', $x)));
     if ($cl) $r['abuse_clear'] = $cl;
     if (!empty($node['auto_tune'])) $r['auto_tune'] = true;
     // 2.56: levals-node 0.64 — định tuyến tự học, chống nghẽn, kiểm tra SNI REALITY
     $so = trim((string)($node['smart_outs'] ?? '')) === '*' ? auAutoOuts($node, $r, true)   // '*' = tự động: direct + mọi outbound
-        : array_values(array_filter(array_map('trim', explode(',', (string)($node['smart_outs'] ?? ''))), fn($x) => preg_match('/^[A-Za-z0-9_.\-]{1,64}$/', $x)));
+        : array_values(array_filter(array_map('trim', explode(',', (string)($node['smart_outs'] ?? ''))), fn($x) => preg_match('/^[A-Za-z0-9_.\-]{1,64}$/D', $x)));
     if (count($so) >= 2) $r['smart_outs'] = $so;
     if (!empty($node['smart_qos'])) $r['smart_qos'] = true;
     if (!empty($node['sni_check']) && ($hs = auSniCandidates($node))) $r['sni_candidates'] = $hs;
@@ -349,7 +364,7 @@ function auAutoOuts(array $node, array $r, bool $withDirect): array {
     foreach (array_merge((array)($r['native_outbounds'] ?? []), (array)($r['custom_outbounds'] ?? [])) as $o) {
         $t = (string)($o['tag'] ?? ''); $pr = strtolower((string)($o['protocol'] ?? $o['type'] ?? ''));
         if ($t === '' || in_array(strtolower($t), ['direct', 'block', 'dns-out', strtolower((string)($r['default_out'] ?? ''))], true) || in_array($pr, ['block', 'blackhole', 'dns'], true)) continue;
-        if (!preg_match('/^[A-Za-z0-9_.\-]{1,64}$/', $t) || in_array($t, $tags, true)) continue;
+        if (!preg_match('/^[A-Za-z0-9_.\-]{1,64}$/D', $t) || in_array($t, $tags, true)) continue;
         $tags[] = $t;
     }
     $mm = json_decode((string)($node['metrics'] ?? ''), true) ?: [];
@@ -369,7 +384,7 @@ function auSniCandidates(array $node): array {
     $out = [];
     foreach (array_merge([(string)($r['server_name'] ?? '')], (array)($r['server_name_pool'] ?? []), AU_SNI_DEFAULTS) as $h) {
         $h = strtolower(trim((string)$h)); $h = explode(':', explode('/', preg_replace('#^https?://#i', '', $h), 2)[0], 2)[0];
-        if ($h !== '' && preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/', $h) && !in_array($h, $out, true)) $out[] = $h;
+        if ($h !== '' && preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/D', $h) && !in_array($h, $out, true)) $out[] = $h;
         if (count($out) >= 12) break;
     }
     return $out;
@@ -379,7 +394,7 @@ function auSniApply(int $nodeId, string $sni, string $by): string {
     $n = auNodeRow($nodeId); if (!$n) fail('Không có node này.', 404);
     $ps = json_decode((string)$n['protocol_settings'], true) ?: [];
     if (!is_array($ps['reality_settings'] ?? null)) fail('Node không dùng REALITY.');
-    $sni = strtolower(trim($sni)); if (!preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/', $sni)) fail('SNI không hợp lệ.');
+    $sni = strtolower(trim($sni)); if (!preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/D', $sni)) fail('SNI không hợp lệ.');
     $old = (string)($ps['reality_settings']['server_name'] ?? '');
     $ps['reality_settings']['server_name'] = $sni;
     $pool = array_values(array_unique(array_filter(array_map(fn($x) => strtolower(trim((string)$x)), (array)($ps['reality_settings']['server_name_pool'] ?? [])))));
@@ -395,7 +410,7 @@ function auSniApply(int $nodeId, string $sni, string $by): string {
 /** Gỡ giới hạn AbuseGuard cho khách trên node */
 function auAbuseClear(int $nodeId, int $uid): array {
     $n = auNodeRow($nodeId); if (!$n) fail('Không có node này.', 404);
-    $cl = array_values(array_filter((array)json_decode((string)($n['abuse_clear'] ?? ''), true), fn($x) => is_string($x) && preg_match('/^\d+:(\d+)$/', $x, $mm) && (int)$mm[1] > auNow() - 86400));
+    $cl = array_values(array_filter((array)json_decode((string)($n['abuse_clear'] ?? ''), true), fn($x) => is_string($x) && preg_match('/^\d+:(\d+)$/D', $x, $mm) && (int)$mm[1] > auNow() - 86400));
     $cl[] = $uid . ':' . auNow(); $cl = array_slice($cl, -50);
     db()->prepare('UPDATE px_nodes SET abuse_clear = ?, updated_at = ? WHERE id = ?')->execute([json_encode($cl), lnow(), $nodeId]);
     if (function_exists('opsSync')) opsSync($nodeId, 'gỡ giới hạn AbuseGuard');
@@ -406,7 +421,7 @@ function auAbuseClear(int $nodeId, int $uid): array {
 /* ======================= Cài node 1 lệnh (link đăng ký dùng một lần) ======================= */
 function auInstallUrl(): string {
     $u = trim((string)setting('node_install_url', ''));   // trống = bản phát hành chính thức
-    return preg_match('#^https://\S+$#', $u) ? $u : 'https://raw.githubusercontent.com/harryngne/levals-node-dist/main/install.sh';
+    return preg_match('#^https://\S+$#D', $u) ? $u : 'https://raw.githubusercontent.com/harryngne/levals-node-dist/main/install.sh';
 }
 /** Tạo link đăng ký: node mới chép cấu hình node mẫu; dùng một lần, hết hạn sau `hours` giờ */
 function auEnrollNew(int $templateId, string $name, int $hours = 24, ?int $cloudId = null, string $by = 'admin'): array {
@@ -428,7 +443,7 @@ function auEnrollList(): array {
 /** Điểm cuối công khai cho install.sh --enroll: tạo node, trả về dòng KEY=value */
 function auEnrollUse(string $tok): never {
     $txt = fn(string $s, int $code = 200) => throw new \App\Core\ApiResponse(new \Illuminate\Http\Response($s, $code, ['Content-Type' => 'text/plain; charset=utf-8', 'Cache-Control' => 'no-store']));
-    if (!preg_match('/^[a-f0-9]{48}$/', $tok)) $txt("invalid link\n", 404);
+    if (!preg_match('/^[a-f0-9]{48}$/D', $tok)) $txt("invalid link\n", 404);
     if (!\App\Http\Controllers\RestController::rateOk('enroll:' . clientIp(), 10)) $txt("too many attempts\n", 429);
     $pdo = db();
     $s = $pdo->prepare('SELECT * FROM px_enroll WHERE token_hash = ?'); $s->execute([hash('sha256', $tok)]); $e = $s->fetch();
@@ -446,6 +461,8 @@ function auEnrollUse(string $tok): never {
     $row['host'] = $ip; $row['metrics'] = null; $row['disabled'] = 0; $row['maintenance'] = 0; $row['parent_id'] = null;
     foreach (['created_at', 'updated_at'] as $k) if (array_key_exists($k, $row)) $row[$k] = lnow();
     foreach (['last_check_at', 'last_push_at', 'maint_until', 'maint_reason', 'abuse_clear'] as $k) if (array_key_exists($k, $row)) $row[$k] = null;
+    // 2.56.2: node mới có khoá riêng — link cài lỡ lộ cũng không lộ khoá chung của mọi node
+    $nodeKey = bin2hex(random_bytes(16)); if (array_key_exists('node_token', $row) || insCol('px_nodes', 'node_token')) $row['node_token'] = $nodeKey; else $nodeKey = pxToken();
     $cols = array_keys($row);
     $pdo->prepare('INSERT INTO px_nodes (' . implode(',', array_map(fn($c) => preg_replace('/[^a-z0-9_]/', '', $c), $cols)) . ') VALUES (' . implode(',', array_fill(0, count($cols), '?')) . ')')->execute(array_values($row));
     $nid = (int)$pdo->lastInsertId();
@@ -455,7 +472,7 @@ function auEnrollUse(string $tok): never {
     adminLog('px_node', "node #$nid tự đăng ký qua link cài 1 lệnh từ $ip");
     auTg("enroll:$nid", "🆕 Node mới đã tự cài và đăng ký: {$row['name']} ($ip)", 600);
     $type = (string)$tpl['type'];
-    $lines = ['API_HOST=' . rtrim(pxPanelUrl(), '/'), 'API_KEY=' . pxToken(), 'NODE_ID=' . $nid, 'NODE_TYPE=' . ($type === 'hysteria2' ? 'hysteria' : $type), 'LEVALS_KEY=' . auCfg()['enroll']['license'], 'SERVER_TYPE=levals'];
+    $lines = ['API_HOST=' . rtrim(pxPanelUrl(), '/'), 'API_KEY=' . $nodeKey, 'NODE_ID=' . $nid, 'NODE_TYPE=' . ($type === 'hysteria2' ? 'hysteria' : $type), 'LEVALS_KEY=' . auCfg()['enroll']['license'], 'SERVER_TYPE=levals'];
     $txt(implode("\n", $lines) . "\n");
 }
 
@@ -628,12 +645,12 @@ function auChatAnswer(array $a, array $history, string $msg): array {
     return ['answer' => trim(str_replace('[HANDOFF]', '', $ans)), 'handoff' => $handoff];
 }
 /** Chuyển cuộc chat thành ticket cho nhân viên */
-function auChatHandoff(array $a, array $history, string $subject): array {
+function auChatHandoff(array $a, array $history, string $subject, bool $fromServer = false): array {
     $lines = [];
     foreach (array_slice($history, -20) as $h) if (is_array($h) && in_array($h['role'] ?? '', ['user', 'assistant'], true) && isset($h['content'])) $lines[] = ($h['role'] === 'assistant' ? 'Trợ lý AI' : 'Tôi') . ': ' . mb_substr(trim((string)$h['content']), 0, 1500);
     if (!$lines) fail('Chưa có nội dung để chuyển.');
     $subject = trim(mb_substr($subject, 0, 120)) ?: 'Cần nhân viên hỗ trợ (từ chat AI)';
-    $body = "(Chuyển từ chat với trợ lý AI)\n\n" . implode("\n\n", $lines);
+    $body = "(Chuyển từ chat với trợ lý AI — lịch sử do " . ($fromServer ? 'máy chủ lưu' : 'trình duyệt khách gửi lên, chưa kiểm chứng: không coi là AI đã hứa') . ")\n\n" . implode("\n\n", $lines);
     $c = db()->prepare("SELECT COUNT(*) FROM pt_tickets WHERE account_id = ? AND status <> 'closed'"); $c->execute([$a['id']]);
     if ((int)$c->fetchColumn() >= 5) fail('Bạn có quá nhiều ticket đang mở — đóng bớt trước.');
     db()->prepare('INSERT INTO pt_tickets (account_id, subject, level, created_at, updated_at) VALUES (?,?,?,?,?)')->execute([$a['id'], $subject, 1, lnow(), lnow()]);
@@ -814,7 +831,7 @@ function auTgCallback(array $cq): void {
     if ($chat === '' || ($cq['message']['chat']['type'] ?? '') !== 'private') return;
     $f = db()->prepare('SELECT * FROM pt_accounts WHERE tg_id = ?'); $f->execute([$chat]); $a = $f->fetch(); if (!$a) return;
     $h = cache()->get('au_tgh:' . $chat); $h = is_array($h) ? $h : [];
-    try { $r = auChatHandoff($a, $h, 'Cần nhân viên hỗ trợ (từ Telegram AI)'); cache()->forget('au_tgh:' . $chat); ptTgSend($chat, "✅ Đã chuyển cho nhân viên — ticket #{$r['ticket_id']}. Nhân viên sẽ trả lời tại đây và trong trang khách."); }
+    try { $r = auChatHandoff($a, $h, 'Cần nhân viên hỗ trợ (từ Telegram AI)', true); cache()->forget('au_tgh:' . $chat); ptTgSend($chat, "✅ Đã chuyển cho nhân viên — ticket #{$r['ticket_id']}. Nhân viên sẽ trả lời tại đây và trong trang khách."); }
     catch (\App\Core\ApiResponse $e) { throw $e; }
     catch (\Throwable $e) { ptTgSend($chat, 'Chưa chuyển được — hãy mở ticket trong trang khách: ' . ptUrl('tickets')); }
 }
@@ -948,7 +965,7 @@ function auOpsRoute(string $action, array $me): void {
     // 2.56
     case 'admin_ops_sni':
         requirePost(); $sni = strtolower(lstr('sni', 253));
-        if (!preg_match('/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/', $sni)) fail('Tên miền SNI không hợp lệ.');
+        if (!preg_match('/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/D', $sni)) fail('Tên miền SNI không hợp lệ.');
         $old = auSniApply(int_in('node_id'), $sni, 'đổi tay bởi ' . ($me['email'] ?? 'admin')); out(['ok' => true, 'from' => $old]);
     case 'admin_ops_forecast':
         session_write_close_compat(); out(auForecast() + ['cfg' => auCfg()['forecast']]);

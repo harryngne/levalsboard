@@ -49,7 +49,7 @@ const GUARD_TOKEN_DENY = ['admin_guard_tok', 'admin_guard_ip', 'admin_guard_appr
 /** Xác thực "Authorization: Bearer lvt_…" cho thao tác quản trị; token chỉ có quyền ≤ quyền của tài khoản tạo nó */
 function guardTokenAuth(string $action): void {
     $h = (string)($_SERVER['HTTP_AUTHORIZATION'] ?? '');
-    if (!str_starts_with($action, 'admin_') || !preg_match('/^Bearer\s+(lvt_[A-Za-z0-9]{8})([A-Za-z0-9]{32})$/', trim($h), $m)) return;
+    if (!str_starts_with($action, 'admin_') || !preg_match('/^Bearer\s+(lvt_[A-Za-z0-9]{8})([A-Za-z0-9]{32})$/D', trim($h), $m)) return;
     foreach (GUARD_TOKEN_DENY as $d) if (str_starts_with($action, $d)) fail('API token không dùng được cho thao tác này.', 403);
     try { $s = db()->prepare('SELECT * FROM pt_api_tokens WHERE prefix = ? AND revoked_at IS NULL'); $s->execute([$m[1]]); $t = $s->fetch(); } catch (\Throwable $e) { $t = null; }
     if (!$t || !hash_equals((string)$t['token_hash'], hash('sha256', $m[1] . $m[2] . config('app.key')))) fail('API token không hợp lệ hoặc đã bị thu hồi.', 401);
@@ -208,7 +208,7 @@ function guardBkPrune(): void {
     foreach (array_slice($safety, 3) as $f) @unlink($f);
 }
 function guardBkFile(string $name): string {
-    if (!preg_match('/^lvbk-[0-9A-Za-z-]+\.ndjson\.gz$/', $name)) fail('Tên tệp không hợp lệ.');
+    if (!preg_match('/^lvbk-[0-9A-Za-z-]+\.ndjson\.gz$/D', $name)) fail('Tên tệp không hợp lệ.');
     $p = guardBkDir() . '/' . $name; if (!is_file($p)) fail('Không có bản sao lưu này.', 404);
     return $p;
 }
@@ -311,12 +311,68 @@ function guardBkDecrypt(string $src, string $dst, string $pass): void {
 }
 function guardBkOffCfg(): array {
     return ['tg' => setting('bk_off_tg', '0') === '1', 'chat' => (string)setting('bk_off_chat', ''), 'has_pass' => setting('bk_off_pass', '') !== '',
-        'last' => json_decode((string)setting('bk_off_last', ''), true) ?: null, 'tg_ready' => function_exists('ptCfg') && ptCfg('pt_tg_token') !== ''];
+        'last' => json_decode((string)setting('bk_off_last', ''), true) ?: null, 'tg_ready' => function_exists('ptCfg') && ptCfg('pt_tg_token') !== '',
+        // 2.58: S3 / Cloudflare R2 / Backblaze B2 / MinIO
+        's3' => setting('bk_s3', '0') === '1', 's3_endpoint' => (string)setting('bk_s3_endpoint', ''), 's3_region' => (string)setting('bk_s3_region', 'auto'),
+        's3_bucket' => (string)setting('bk_s3_bucket', ''), 's3_prefix' => (string)setting('bk_s3_prefix', 'levals/'), 's3_key' => (string)setting('bk_s3_key', ''),
+        's3_has_secret' => setting('bk_s3_secret', '') !== '', 's3_keep' => (int)setting('bk_s3_keep', '30'),
+        's3_last' => json_decode((string)setting('bk_s3_last', ''), true) ?: null, 'verify_last' => json_decode((string)setting('bk_verify_last', ''), true) ?: null];
+}
+
+/* ---------- 2.58 · Đích S3 tương thích (AWS S3, Cloudflare R2, Backblaze B2, MinIO…) — ký AWS SigV4, đường dẫn kiểu path-style ---------- */
+function guardS3Secret(): string { $v = (string)setting('bk_s3_secret', ''); if ($v === '') return ''; try { return (string)decrypt($v); } catch (\Throwable $e) { return ''; } }
+/** Ký và gửi một yêu cầu S3. Trả [mã HTTP, nội dung] */
+function guardS3Req(string $method, string $key, string $body = '', ?array $cfg = null): array {
+    $c = $cfg ?? guardBkOffCfg(); $secret = $cfg['secret'] ?? guardS3Secret();
+    $ep = rtrim($c['s3_endpoint'], '/'); $u = parse_url($ep); $host = (string)($u['host'] ?? ''); if (($u['scheme'] ?? '') !== 'https' || $host === '') throw new \RuntimeException('Endpoint S3 phải là https://…');
+    $region = $c['s3_region'] ?: 'auto'; $path = '/' . rawurlencode($c['s3_bucket']) . '/' . implode('/', array_map('rawurlencode', explode('/', ltrim($key, '/'))));
+    $now = gmdate('Ymd\THis\Z'); $day = substr($now, 0, 8); $hash = hash('sha256', $body);
+    $hdr = ['host' => $host . (isset($u['port']) ? ':' . $u['port'] : ''), 'x-amz-content-sha256' => $hash, 'x-amz-date' => $now];
+    ksort($hdr);
+    $canonH = ''; foreach ($hdr as $k => $v) $canonH .= "$k:" . trim($v) . "\n";
+    $signed = implode(';', array_keys($hdr));
+    $creq = "$method\n$path\n\n$canonH\n$signed\n$hash";
+    $scope = "$day/$region/s3/aws4_request";
+    $sts = "AWS4-HMAC-SHA256\n$now\n$scope\n" . hash('sha256', $creq);
+    $k = hash_hmac('sha256', $day, 'AWS4' . $secret, true); $k = hash_hmac('sha256', $region, $k, true); $k = hash_hmac('sha256', 's3', $k, true); $k = hash_hmac('sha256', 'aws4_request', $k, true);
+    $sig = hash_hmac('sha256', $sts, $k);
+    $auth = "AWS4-HMAC-SHA256 Credential={$c['s3_key']}/$scope, SignedHeaders=$signed, Signature=$sig";
+    $headers = ["Authorization: $auth", "x-amz-content-sha256: $hash", "x-amz-date: $now"] + ($method === 'PUT' ? [3 => 'Content-Type: application/octet-stream'] : []);
+    [$code, $raw] = ptHttp($ep . $path, $method, $method === 'PUT' ? $body : null, array_values($headers), 300);
+    return [$code, (string)$raw];
+}
+/** Tải một bản đã mã hoá lên S3, xoá bớt bản cũ (giữ N bản gần nhất do panel đã tải lên) */
+function guardBkS3(string $encPath, string $name): array {
+    $c = guardBkOffCfg(); $key = rtrim($c['s3_prefix'], '/') . '/' . $name;
+    $key = ltrim($key, '/');
+    $body = file_get_contents($encPath); if ($body === false) throw new \RuntimeException('không đọc được tệp mã hoá');
+    [$code, $raw] = guardS3Req('PUT', $key, $body);
+    if ($code < 200 || $code >= 300) throw new \RuntimeException('S3 từ chối (HTTP ' . $code . ')' . (preg_match('#<Message>([^<]{1,160})</Message>#', $raw, $m) ? ': ' . $m[1] : ''));
+    $list = json_decode((string)setting('bk_s3_keys', ''), true) ?: []; array_unshift($list, $key); $list = array_values(array_unique($list));
+    $keep = max(3, min(365, $c['s3_keep'] ?: 30));
+    foreach (array_slice($list, $keep) as $old) { try { guardS3Req('DELETE', $old); } catch (\Throwable $e) {} }
+    setSetting('bk_s3_keys', json_encode(array_slice($list, 0, $keep)));
+    return ['key' => $key, 'bytes' => strlen($body)];
+}
+/** Kiểm tra khôi phục: giải mã bản vừa mã hoá, so mã băm với bản gốc, đọc được phần đầu (bảng, số dòng) */
+function guardBkVerify(string $src, string $enc, string $pass): array {
+    $tmp = sys_get_temp_dir() . '/lvverify-' . bin2hex(random_bytes(4)) . '.gz';
+    try {
+        guardBkDecrypt($enc, $tmp, $pass);
+        $same = hash_file('sha256', $tmp) === hash_file('sha256', $src);
+        $meta = guardBkMeta($tmp);
+        $r = ['ok' => $same && $meta !== null, 'same' => $same, 'tables' => (int)($meta['tables'] ?? 0), 'ver' => (string)($meta['ver'] ?? ''), 'name' => basename($src), 'at' => gmdate('c')];
+    } catch (\Throwable $e) { $r = ['ok' => false, 'err' => mb_substr($e->getMessage(), 0, 160), 'name' => basename($src), 'at' => gmdate('c')]; }
+    finally { @unlink($tmp); }
+    setSetting('bk_verify_last', json_encode($r, JSON_UNESCAPED_UNICODE));
+    return $r;
 }
 /** Gửi một bản sao lưu lên Telegram (đã mã hoá). Trả kết quả và lưu trạng thái lần gửi gần nhất. */
 function guardBkOffsite(string $path, bool $force = false): array {
     $c = guardBkOffCfg();
-    if (!$c['tg'] && !$force) return ['ok' => false, 'skipped' => true];
+    // 2.58: S3 chạy độc lập với Telegram; "gửi thử" (force) gửi tới mọi đích đã cấu hình
+    $s3 = ($c['s3'] || ($force && $c['s3_bucket'] !== '')) ? guardBkOffsiteS3($path) : null;
+    if (!$c['tg'] && ($s3 !== null || !$force)) return $s3 ?? ['ok' => false, 'skipped' => true];
     $res = function (bool $ok, string $msg) use ($path): array {
         $r = ['ok' => $ok, 'msg' => $msg, 'name' => basename($path), 'at' => gmdate('c')];
         setSetting('bk_off_last', json_encode($r, JSON_UNESCAPED_UNICODE));
@@ -340,6 +396,29 @@ function guardBkOffsite(string $path, bool $force = false): array {
         if (empty($j['ok'])) return $res(false, 'Telegram từ chối: ' . (is_array($j) ? (string)($j['description'] ?? 'HTTP ' . $code) : 'không kết nối được (HTTP ' . $code . ')'));
         adminLog('backup', 'đã gửi bản sao lưu ' . basename($path) . ' lên Telegram (mã hoá)');
         return $res(true, 'đã gửi lên Telegram');
+    } catch (\Throwable $e) { return $res(false, mb_substr($e->getMessage(), 0, 200)); }
+    finally { @unlink($enc); }
+}
+
+/** 2.58: mã hoá → kiểm tra khôi phục → tải lên S3. Lỗi thì báo Telegram */
+function guardBkOffsiteS3(string $path): array {
+    $pass = guardBkPass();
+    $res = function (bool $ok, string $msg, array $extra = []) use ($path): array {
+        $r = ['ok' => $ok, 'msg' => $msg, 'name' => basename($path), 'at' => gmdate('c')] + $extra;
+        setSetting('bk_s3_last', json_encode($r, JSON_UNESCAPED_UNICODE));
+        if (!$ok && function_exists('ptAdminTg')) ptAdminTg('⚠️ Sao lưu lên S3 thất bại: ' . $msg);
+        return $r;
+    };
+    if ($pass === '') return $res(false, 'chưa đặt mật khẩu mã hoá');
+    $c = guardBkOffCfg(); if ($c['s3_bucket'] === '' || $c['s3_key'] === '' || guardS3Secret() === '') return $res(false, 'chưa cấu hình đủ S3 (endpoint, bucket, khoá)');
+    $enc = sys_get_temp_dir() . '/' . basename($path, '.ndjson.gz') . '.lvenc';
+    try {
+        guardBkEncrypt($path, $enc, $pass);
+        $v = guardBkVerify($path, $enc, $pass);
+        if (!$v['ok']) return $res(false, 'kiểm tra khôi phục không đạt — không tải lên', ['verify' => $v]);
+        $up = guardBkS3($enc, basename($enc));
+        adminLog('backup', 'đã tải bản sao lưu ' . basename($path) . ' lên S3 (' . $up['key'] . ', mã hoá, đã kiểm tra khôi phục)');
+        return $res(true, 'đã tải lên ' . $up['key'], ['bytes' => $up['bytes'], 'verify' => $v]);
     } catch (\Throwable $e) { return $res(false, mb_substr($e->getMessage(), 0, 200)); }
     finally { @unlink($enc); }
 }
@@ -490,7 +569,7 @@ function guardAdminRoute(string $action): never {
         $days = max(0, min(3650, (int)($in['days'] ?? 90)));
         $prefix = 'lvt_' . substr(str_replace(['+', '/', '='], '', base64_encode(random_bytes(12))), 0, 8);
         $secret = substr(str_replace(['+', '/', '='], '', base64_encode(random_bytes(40))), 0, 32);
-        if (!preg_match('/^lvt_[A-Za-z0-9]{8}$/', $prefix) || strlen($secret) !== 32) fail('Thử lại.');
+        if (!preg_match('/^lvt_[A-Za-z0-9]{8}$/D', $prefix) || strlen($secret) !== 32) fail('Thử lại.');
         $pdo->prepare('INSERT INTO pt_api_tokens (account_id, name, prefix, token_hash, perms, ip_allow, read_only, expires_at, created_at) VALUES (?,?,?,?,?,?,?,?,?)')
             ->execute([$me['id'], $name, $prefix, hash('sha256', $prefix . $secret . config('app.key')), $perms === null ? null : json_encode($perms), $ips ? implode("\n", $ips) : null, empty($in['read_only']) ? 0 : 1, $days ? gmdate('Y-m-d H:i:s', time() + $days * 86400) : null, lnow()]);
         adminLog('guard', "tạo API token \"$name\" ({$prefix}…)");
@@ -519,8 +598,18 @@ function guardAdminRoute(string $action): never {
     case 'admin_guard_backup_offsite':   // 2.45: lưu cấu hình gửi ra ngoài / gửi thử một bản
         requirePost(); $mustOwner(); $in = input();
         if (array_key_exists('tg', $in)) setSetting('bk_off_tg', empty($in['tg']) ? '0' : '1');
-        if (array_key_exists('chat', $in)) { $ch = trim((string)$in['chat']); if ($ch !== '' && !preg_match('/^(-?\d{3,20}|@[A-Za-z0-9_]{5,32})$/', $ch)) fail('Chat ID không hợp lệ (số, ví dụ -1001234567890, hoặc @tenkenh).'); setSetting('bk_off_chat', $ch); }
+        if (array_key_exists('chat', $in)) { $ch = trim((string)$in['chat']); if ($ch !== '' && !preg_match('/^(-?\d{3,20}|@[A-Za-z0-9_]{5,32})$/D', $ch)) fail('Chat ID không hợp lệ (số, ví dụ -1001234567890, hoặc @tenkenh).'); setSetting('bk_off_chat', $ch); }
         if (isset($in['pass']) && (string)$in['pass'] !== '') { if (mb_strlen((string)$in['pass']) < 10) fail('Mật khẩu mã hoá cần ít nhất 10 ký tự.'); setSetting('bk_off_pass', encrypt((string)$in['pass'])); adminLog('backup', 'đổi mật khẩu mã hoá bản sao lưu gửi ra ngoài'); }
+        // 2.58: S3 / R2
+        if (array_key_exists('s3', $in)) setSetting('bk_s3', empty($in['s3']) ? '0' : '1');
+        if (array_key_exists('s3_endpoint', $in)) { $ep = rtrim(trim((string)$in['s3_endpoint']), '/'); if ($ep !== '' && !preg_match('#^https://[A-Za-z0-9.\-]+(:\d{2,5})?$#D', $ep)) fail('Endpoint S3 phải dạng https://tên-miền (vd https://<account>.r2.cloudflarestorage.com).'); setSetting('bk_s3_endpoint', $ep); }
+        if (array_key_exists('s3_region', $in)) { $rg = trim((string)$in['s3_region']) ?: 'auto'; if (!preg_match('/^[a-z0-9-]{2,30}$/D', $rg)) fail('Region không hợp lệ (vd auto, us-east-1).'); setSetting('bk_s3_region', $rg); }
+        if (array_key_exists('s3_bucket', $in)) { $bk = trim((string)$in['s3_bucket']); if ($bk !== '' && !preg_match('/^[a-z0-9][a-z0-9.\-]{1,62}$/D', $bk)) fail('Tên bucket không hợp lệ.'); setSetting('bk_s3_bucket', $bk); }
+        if (array_key_exists('s3_prefix', $in)) { $pf = trim((string)$in['s3_prefix']); if ($pf !== '' && !preg_match('#^[A-Za-z0-9_\-./]{1,80}$#D', $pf)) fail('Thư mục trong bucket chỉ gồm chữ, số, - _ . /'); setSetting('bk_s3_prefix', $pf); }
+        if (array_key_exists('s3_key', $in)) setSetting('bk_s3_key', mb_substr(trim((string)$in['s3_key']), 0, 128));
+        if (isset($in['s3_secret']) && (string)$in['s3_secret'] !== '' && (string)$in['s3_secret'] !== '••••••') setSetting('bk_s3_secret', encrypt(trim((string)$in['s3_secret'])));
+        if (array_key_exists('s3_keep', $in)) setSetting('bk_s3_keep', (string)max(3, min(365, (int)$in['s3_keep'])));
+        if (!empty($in['s3']) && (guardBkOffCfg()['s3_bucket'] === '' || guardBkOffCfg()['s3_endpoint'] === '')) fail('Bật S3 cần nhập endpoint và bucket.');
         if (!empty($in['send'])) {
             $name = (string)($in['name'] ?? ''); $items = array_values(array_filter(guardBkList(), fn($x) => $x['valid']));
             $p = $name !== '' ? guardBkFile($name) : ($items ? guardBkDir() . '/' . $items[0]['name'] : null);

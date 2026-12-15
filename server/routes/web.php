@@ -32,7 +32,7 @@ Route::get('/oauth/{type}/callback', fn(Request $r, string $type) => app(ApiCont
 Route::post('/api/pt/tg/{secret}', fn(Request $r, string $secret) => app(ApiController::class)->op($r, 'pt_tg', ['secret' => $secret]))->where('secret', '[a-f0-9]{32}')->withoutMiddleware(ValidateCsrfToken::class);
 Route::get('/api/v1/client/subscribe', function (Request $r) {   // 1.9.9: link đăng ký kiểu Xboard (?token=…)
     $t = (string)$r->query('token', '');
-    if (!preg_match('/^[a-f0-9]{32}$/', $t)) abort(404);
+    if (!preg_match('/^[a-f0-9]{32}$/D', $t)) abort(404);
     return app(ApiController::class)->op($r, 'px_sub', ['token' => $t]);
 });
 // Phục vụ tài nguyên tĩnh an toàn cho các gói giao diện tự cài hoặc đi kèm Plugin (/theme/{code}/{path})
@@ -145,7 +145,7 @@ $page = function (Request $r, string $name = 'index.html', array $extra = [], ?c
     if ($isStudioPreview($r)) {
         $guard = false;
     }
-    if (!$guard || $sameRef || $r->headers->get('X-Sg-App') === '1' || $r->cookies->get('sg_shell') === '1') {
+    if (!$guard || $sameRef || $r->headers->get('X-Sg-App') === '1' || $r->cookies->get('sg_shell') === '1' || ($name === 'portal.html' && $r->query('tgapp') === '1')) {   // 2.61.1: Telegram Mini App vào thẳng
         $baseHdr = ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-store, private', 'Vary' => 'Referer, Cookie, X-Sg-App, User-Agent', 'Permissions-Policy' => 'camera=(), microphone=(), geolocation=(), browsing-topics=()'];
         if ($tf) return response($tf((string)file_get_contents($f)), 200, $baseHdr + $extra);
         return response()->file($f, $baseHdr + $extra);
@@ -183,7 +183,7 @@ $portal = function (Request $r) use ($page, $isStudioPreview) {
                 ? strtolower(trim((string)$r->query('theme_code', '')))
                 : strtolower(trim((string)setting('pt_standalone_theme', '')));
 
-            if ($stCode !== '' && preg_match('/^[a-z0-9_-]{2,48}$/', $stCode)) {
+            if ($stCode !== '' && preg_match('/^[a-z0-9_-]{2,48}$/D', $stCode)) {
                 $themesRoot = realpath(storage_path('theme'));
                 $stIndex = $themesRoot !== false ? realpath($themesRoot . '/' . $stCode . '/index.html') : false;
                 if ($themesRoot !== false && $stIndex !== false && is_file($stIndex) && str_starts_with($stIndex, $themesRoot . DIRECTORY_SEPARATOR)) {
@@ -222,7 +222,9 @@ $portal = function (Request $r) use ($page, $isStudioPreview) {
         }
     }
 
-    return $page($r, 'portal.html', ['X-Frame-Options' => 'SAMEORIGIN'], function (string $h) use ($r) {
+    // 2.61.1: Telegram Web (web.telegram.org) mở Mini App trong khung → cho đúng Telegram nhúng, còn lại giữ SAMEORIGIN
+    $frame = $r->query('tgapp') === '1' ? ['Content-Security-Policy' => "frame-ancestors 'self' https://web.telegram.org"] : ['X-Frame-Options' => 'SAMEORIGIN'];
+    return $page($r, 'portal.html', $frame, function (string $h) use ($r) {
         try {
             $https = $r->isSecure() || strtolower((string)$r->headers->get('x-forwarded-proto', '')) === 'https' || ptHost() === strtolower($r->getHost());
             return ptPortalHtml($h, ($https ? 'https://' : 'http://') . $r->getHttpHost(), '/' . ltrim($r->path(), '/'));

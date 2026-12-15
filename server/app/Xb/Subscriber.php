@@ -85,7 +85,7 @@ final class Subscriber
             if ($p !== null) {
                 $tag = is_array($p) ? ($p[(int)($s['protocol_settings']['version'] ?? 1)] ?? '') : $p;
                 // 11.32: tên bắt đầu bằng emoji cờ → giữ cờ ở đầu (app lấy cờ đầu tên làm biểu tượng)
-                $s['name'] = preg_match('/^([\x{1F1E6}-\x{1F1FF}]{2}\s*)(.*)$/su', (string)$s['name'], $fm) ? $fm[1] . $tag . $fm[2] : $tag . $s['name'];
+                $s['name'] = preg_match('/^([\x{1F1E6}-\x{1F1FF}]{2}\s*)(.*)$/suD', (string)$s['name'], $fm) ? $fm[1] . $tag . $fm[2] : $tag . $s['name'];
             }
             return $s;
         }, $kept);

@@ -191,12 +191,12 @@ class ThemeService
         }
 
         $accent = trim((string)($data['accent'] ?? $def['accent']));
-        if ($accent !== '' && !preg_match('/^#[0-9a-fA-F]{6}$/', $accent)) {
+        if ($accent !== '' && !preg_match('/^#[0-9a-fA-F]{6}$/D', $accent)) {
             $accent = $def['accent'];
         }
 
         $accentSecondary = trim((string)($data['accent_secondary'] ?? $def['accent_secondary']));
-        if ($accentSecondary !== '' && !preg_match('/^#[0-9a-fA-F]{6}$/', $accentSecondary)) {
+        if ($accentSecondary !== '' && !preg_match('/^#[0-9a-fA-F]{6}$/D', $accentSecondary)) {
             $accentSecondary = '';
         }
 
@@ -262,7 +262,7 @@ class ThemeService
                     continue;
                 }
                 $k = trim((string)$mKey);
-                if (preg_match('/^[a-zA-Z0-9_-]{1,40}$/', $k) && !in_array($k, $menuOrder, true)) {
+                if (preg_match('/^[a-zA-Z0-9_-]{1,40}$/D', $k) && !in_array($k, $menuOrder, true)) {
                     $menuOrder[] = $k;
                 }
             }
